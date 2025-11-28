@@ -1,39 +1,260 @@
-﻿"""
-app.py - Flask UI stub (mock-friendly)
-Run on Windows for UI dev. Uses simple endpoints and serves a placeholder page.
 """
-from flask import Flask, render_template_string, jsonify
-import os, yaml
+app.py (Windows development version)
+Main server integrating:
+- vision capture
+- verifier client
+- persona manager
+- socketio server
+- simple UI
+"""
 
-BASE = os.getcwd()
-CFG_PATH = os.path.join(BASE, "config.yaml")
+import os
+import time
+import threading
+from flask import Flask, Response, render_template_string
+
+from components.ui.vision_capture import start_capture, get_frame
+from components.ai.verifier_client import send_frame
+from components.ai.persona_manager import persona
+from components.ai.detection_mocker import get_detections
+from components.hardware.mock_hardware import mock
+from components.ui.socketio_server import (
+    init_socketio,
+    configure_handlers,
+    send_ai_reply,
+    send_log,
+    send_mode_update
+)
+
+# small helper to read config.yaml (same as vision_capture)
+import yaml, os, time
+_CONFIG_PATH = os.path.join(os.getcwd(), "config.yaml")
+def _load_config_simple():
+    try:
+        with open(_CONFIG_PATH, "r") as f:
+            return yaml.safe_load(f) or {}
+    except Exception:
+        return {}
+
+
+def frame_to_bytes(frame):
+    try:
+        import cv2, io
+        _, buf = cv2.imencode('.jpg', frame)
+        return buf.tobytes()
+    except Exception:
+        return b''
+
+# ----------------------------------------------------------
+#  FLASK + SOCKETIO SETUP
+# ----------------------------------------------------------
 app = Flask(__name__)
+socketio = init_socketio(app)
 
-INDEX_HTML = """<!doctype html>
+CURRENT_MODE = "manual"   # manual | auto
+RUN_PIPELINE = True       # background loop flag
+
+
+# ----------------------------------------------------------
+#  SIMPLE UI (will replace with real UI later)
+# ----------------------------------------------------------
+HTML_UI = """
+<!DOCTYPE html>
 <html>
-<head><title>Robo 2 - UI (Stub)</title></head>
+<head>
+    <title>Robot UI Dev</title>
+    <style>
+        body { font-family: Arial; background:#111; color:white; }
+        #log { width: 90%; height: 220px; overflow-y: scroll; background:#222; padding:10px; }
+        #video { width: 480px; border:2px solid #333; }
+        .btn { padding:10px; margin:5px; background:#444; color:white; border:none; }
+        .btn:hover { background:#666; cursor:pointer; }
+    </style>
+    <script src="https://cdn.socket.io/4.3.2/socket.io.min.js"></script>
+</head>
 <body>
-<h1>Robo 2 - UI (Stub)</h1>
-<p>Mode: <span id="mode">manual (stub)</span></p>
-<button onclick="fetch('/api/mode/auto').then(()=>alert('mode set to auto (stub)'))">Set Auto (stub)</button>
+
+<h2>Robot Control Panel (DEV MODE)</h2>
+
+<img id="video" src="/video_feed">
+
+<h3>AI Reply:</h3>
+<div id="reply" style="background:#222; padding:10px; width:90%"></div>
+
+<h3>Log:</h3>
+<div id="log"></div>
+
+<script>
+var socket = io();
+
+socket.on("ai_reply", function(data){
+    document.getElementById("reply").innerText = data.text;
+});
+
+socket.on("log", function(data){
+    var box = document.getElementById("log");
+    box.innerHTML += data.msg + "<br>";
+    box.scrollTop = box.scrollHeight;
+});
+</script>
+
 </body>
 </html>
 """
 
+
 @app.route("/")
 def index():
-    return render_template_string(INDEX_HTML)
+    return render_template_string(HTML_UI)
 
-@app.route("/api/config")
-def api_config():
-    if os.path.exists(CFG_PATH):
-        return jsonify(yaml.safe_load(open(CFG_PATH)))
-    return jsonify({"error":"no config.yaml"})
 
-@app.route("/api/mode/<m>")
-def set_mode(m):
-    # stub: pretend to change mode
-    return jsonify({"mode":m})
+# ----------------------------------------------------------
+#  MJPEG STREAMING ENDPOINT
+# ----------------------------------------------------------
+@app.route("/video_feed")
+def video_feed():
+    def stream():
+        while True:
+            frame = get_frame()
+            yield (b"--frame\r"
+                   b"Content-Type: image/jpeg\r\r" +
+                   frame + b"\r")
 
+    return Response(stream(),
+                    mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
+# ----------------------------------------------------------
+#  MODE MANAGEMENT (from UI)
+# ----------------------------------------------------------
+def change_mode(new_mode):
+    global CURRENT_MODE
+    CURRENT_MODE = new_mode
+    send_log(f"[MODE] Switched to {new_mode}")
+    send_mode_update(new_mode)
+
+
+# Register handlers
+# Register handlers
+configure_handlers(persona_manager=persona, mode_callback=change_mode)
+
+# ----------------------------------------------------------
+#  CHAT HANDLER (UI ? Backend)
+# ----------------------------------------------------------
+@socketio.on("chat_message")
+def chat_message(data):
+    text = data.get("text", "")
+    # persona manager generates final styled reply
+    ai_text = persona.format_reply(text)
+    send_ai_reply(ai_text)
+    send_log(f"[CHAT] User: {text}")
+    send_log(f"[CHAT] AI: {ai_text}")
+
+
+# ----------------------------------------------------------
+#  AI PIPELINE LOOP
+# ----------------------------------------------------------
+def pipeline_loop():
+    send_log("[SYSTEM] Pipeline started.")
+
+    while RUN_PIPELINE:
+        if CURRENT_MODE != "auto":
+            time.sleep(0.1)
+            continue
+
+        frame = get_frame()
+
+        # ensure we have frame bytes for verifier
+        frame_bytes = frame if isinstance(frame, (bytes, bytearray)) else None
+        if frame_bytes is None:
+            try:
+                import cv2
+                frame_bytes = cv2.imencode('.jpg', frame)[1].tobytes()
+            except Exception:
+                frame_bytes = b""
+
+        # basic detections fallback (keep existing mocker available)
+        try:
+            detections = get_detections(frame)
+        except Exception:
+            detections = []
+
+        # --- APPLY ACTIONS (config-controlled, safe) ---
+        cfg = _load_config_simple()
+        mode = cfg.get("mode", "auto")
+
+        # persona update if requested in config
+        persona_name = cfg.get("persona")
+        try:
+            from components.ai.persona_manager import persona as persona_manager
+            if persona_name and hasattr(persona_manager, "set_persona"):
+                persona_manager.set_persona(persona_name)
+        except Exception:
+            pass
+
+        # prepare sensors / robot_state (best-effort)
+        sensors = getattr(mock, 'sensors', None)
+        robot_state = getattr(mock, 'state', None)
+
+        actions = []
+        resp = None
+        if mode == "auto":
+            try:
+                resp = send_frame(frame_bytes=frame_bytes, detections=detections, sensors=sensors, robot_state=robot_state)
+                actions = resp.get("actions", []) if isinstance(resp, dict) else []
+            except Exception:
+                actions = []
+        else:
+            # manual mode: do not actuate hardware; optionally request verification for UI
+            actions = []
+
+        # Apply actions only when in auto
+        if mode == "auto" and actions:
+            for act in actions:
+                if isinstance(act, dict):
+                    try:
+                        hw = mock
+                        if act.get("type") == "move":
+                            delta_pan = act.get("pan_delta_deg", 0)
+                            delta_tilt = act.get("tilt_delta_deg", 0)
+                            try:
+                                hw.set_pan(hw.pan + delta_pan)
+                                hw.set_tilt(hw.tilt + delta_tilt)
+                            except Exception:
+                                pass
+                        if act.get("type") == "pump":
+                            try:
+                                hw.pump(act.get("on", False))
+                            except Exception:
+                                pass
+                    except Exception:
+                        continue
+
+        # --- AI/NLP via persona manager (use verifier response if available) ---
+        try:
+            explain_text = resp.get("explain", "ok") if isinstance(resp, dict) and resp is not None else "ok"
+            ai_reply = persona.format_reply(explain_text)
+            send_ai_reply(ai_reply)
+            send_log(f"[AI] {ai_reply}")
+        except Exception:
+            pass
+
+        time.sleep(0.12)   # ~8 FPS loop
+
+
+# ----------------------------------------------------------
+#  MAIN ENTRY POINT
+# ----------------------------------------------------------
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    start_capture()
+
+    # Background AI loop
+    th = threading.Thread(target=pipeline_loop, daemon=True)
+    th.start()
+
+    send_log("[SYSTEM] Server online (DEV MODE).")
+    socketio.run(app, host="0.0.0.0", port=5000)
+
+
+
+

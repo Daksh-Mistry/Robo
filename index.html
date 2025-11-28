@@ -1,0 +1,263 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>ROBO CONTROL UI</title>
+
+    <script src="https://cdn.socket.io/4.3.2/socket.io.min.js"></script>
+
+    <style>
+        body {
+            background: #0A0A0A;
+            color: #EEE;
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+        }
+        h2, h3 {
+            margin-bottom: 10px;
+        }
+        #layout {
+            display: flex;
+            flex-direction: row;
+            gap: 20px;
+        }
+        #panel-left, #panel-right {
+            background: #111;
+            padding: 15px;
+            border-radius: 10px;
+            width: 48%;
+        }
+        #video-box img {
+            width: 100%;
+            border-radius: 10px;
+            border: 2px solid #333;
+        }
+        .control-box {
+            background: #1b1b1b;
+            padding: 10px;
+            margin-bottom: 15px;
+            border-radius: 8px;
+        }
+        .btn {
+            padding: 10px 14px;
+            background: #333;
+            border: none;
+            color: #EEE;
+            border-radius: 6px;
+            margin: 5px;
+        }
+        .btn:hover {
+            background: #666;
+            cursor: pointer;
+        }
+        select, input[type=range] {
+            width: 100%;
+            padding: 6px;
+            background: #222;
+            border: 1px solid #444;
+            color: white;
+            border-radius: 5px;
+            margin: 5px 0;
+        }
+        #chat-input {
+            width: 100%;
+            padding: 8px;
+            background: #222;
+            color: white;
+            border: 1px solid #444;
+            border-radius: 6px;
+            margin-bottom: 10px;
+        }
+        #log {
+            height: 220px;
+            overflow-y: auto;
+            background: #141414;
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid #333;
+        }
+        #ai-reply {
+            padding: 10px;
+            background: #1a1a1a;
+            border-radius: 8px;
+            border: 1px solid #333;
+            margin-bottom: 10px;
+            min-height: 30px;
+        }
+    </style>
+</head>
+<body>
+
+<h2>🔥 ROBO CONTROL PANEL</h2>
+
+<div id="layout">
+
+    <!-- LEFT SIDE: VIDEO + AI -->
+    <div id="panel-left">
+        <div id="video-box">
+            <img id="video" src="/video_feed">
+        </div>
+
+        <h3>🤖 AI Reply</h3>
+        <div id="ai-reply"></div>
+
+        <input id="chat-input" placeholder="Type a message... (press Enter)">
+    </div>
+
+    <!-- RIGHT SIDE: CONTROLS -->
+    <div id="panel-right">
+
+        <div class="control-box">
+            <h3>Mode</h3>
+            <button class="btn" onclick="setMode('manual')">Manual</button>
+            <button class="btn" onclick="setMode('auto')">Auto</button>
+        </div>
+
+        <div class="control-box">
+            <h3>Persona</h3>
+            <select id="persona-select" onchange="updatePersona()">
+                <option value="normal">Normal</option>
+                <option value="humor">Humor</option>
+                <option value="custom_hidden">Custom Hidden</option>
+            </select>
+        </div>
+
+        <div class="control-box">
+            <h3>Voice</h3>
+            <select id="voice-select" onchange="updateVoice()">
+                <option value="manly">Manly</option>
+                <option value="super_manly">Super Manly</option>
+                <option value="cute_girl">Cute Girl</option>
+                <option value="angry_old_man">Angry Old Man</option>
+                <option value="robot">Robot</option>
+                <option value="whisper">Whisper</option>
+            </select>
+        </div>
+
+        <div class="control-box">
+            <h3>Humor</h3>
+            <input type="range" min="0" max="10" value="0" id="humor-slider" onchange="updateHumor()">
+        </div>
+
+        <div class="control-box">
+            <h3>Log</h3>
+            <div id="log"></div>
+        </div>
+
+    </div>
+</div>
+
+
+<script>
+    let socket = io();
+
+    // -----------------------------
+    // RECEIVE EVENTS
+    // -----------------------------
+    socket.on("ai_reply", data => {
+        document.getElementById("ai-reply").innerText = data.text;
+    });
+
+    socket.on("log", data => {
+        let logBox = document.getElementById("log");
+        logBox.innerHTML += data.msg + "<br>";
+        logBox.scrollTop = logBox.scrollHeight;
+    });
+
+    // -----------------------------
+    // SEND EVENTS TO SERVER
+    // -----------------------------
+
+    function setMode(m) {
+        socket.emit("set_mode", { mode: m });
+    }
+
+    function updatePersona() {
+        let p = document.getElementById("persona-select").value;
+        socket.emit("set_persona", { persona: p });
+    }
+
+    function updateVoice() {
+        let v = document.getElementById("voice-select").value;
+        socket.emit("set_voice", { voice: v });
+    }
+
+    function updateHumor() {
+        let level = document.getElementById("humor-slider").value;
+        socket.emit("set_humor", { level: parseInt(level) });
+    }
+
+    // Chat (press Enter)
+    document.getElementById("chat-input").addEventListener("keypress", e => {
+        if (e.key === "Enter") {
+            let msg = e.target.value;
+            socket.emit("chat_message", { text: msg });
+            e.target.value = "";
+        }
+    });
+</script>
+
+  <!-- DEV: toggle controls -->
+  <div id="dev-controls" style="position:fixed; right:12px; top:12px; background:rgba(0,0,0,0.6); color:#fff; padding:10px; border-radius:8px; z-index:9999;">
+    <div style="margin-bottom:6px;"><strong>DEV CONTROLS</strong></div>
+    <div style="margin-bottom:6px;">
+      <label><input id="toggle-overlay" type="checkbox" checked> Overlay</label>
+    </div>
+    <div style="margin-bottom:6px;">
+      <label><input id="toggle-mocker" type="checkbox" checked> Use Mock Detections</label>
+    </div>
+    <div style="margin-bottom:6px;">
+      Mode:
+      <button id="mode-auto">Auto</button>
+      <button id="mode-manual">Manual</button>
+    </div>
+    <div>
+      Persona:
+      <select id="persona-select">
+        <option value="normal">Normal</option>
+        <option value="humor">Humor</option>
+        <option value="custom">Custom</option>
+      </select>
+    </div>
+  </div>
+
+  <script>
+    // Minimal socket.io client interactions (assumes /socket.io/socket.io.js is already loaded on page)
+    (function(){
+      if (typeof io === 'undefined') return;
+      const sock = io();
+      const overlay = document.getElementById('toggle-overlay');
+      const mocker  = document.getElementById('toggle-mocker');
+      const autoBtn = document.getElementById('mode-auto');
+      const manBtn  = document.getElementById('mode-manual');
+      const persona = document.getElementById('persona-select');
+
+      // initial emit to request current state
+      sock.emit('get_config');
+
+      overlay?.addEventListener('change', ()=> {
+        sock.emit('toggle_overlay', { enable: overlay.checked });
+      });
+      mocker?.addEventListener('change', ()=> {
+        sock.emit('toggle_mocker', { enable: mocker.checked });
+      });
+      autoBtn?.addEventListener('click', ()=> { sock.emit('set_mode', { mode: 'auto' }); });
+      manBtn?.addEventListener('click', ()=> { sock.emit('set_mode', { mode: 'manual' }); });
+      persona?.addEventListener('change', ()=> { sock.emit('set_persona', { persona: persona.value }); });
+
+      // update UI when server sends config
+      sock.on('config_update', (cfg) => {
+        if (cfg.dev && typeof cfg.dev.enable_overlay !== 'undefined') overlay.checked = !!cfg.dev.enable_overlay;
+        if (cfg.dev && typeof cfg.dev.use_detection_mocker !== 'undefined') mocker.checked = !!cfg.dev.use_detection_mocker;
+        if (cfg.mode) {
+          autoBtn.style.opacity = cfg.mode === 'auto' ? 1 : 0.6;
+          manBtn.style.opacity  = cfg.mode === 'manual' ? 1 : 0.6;
+        }
+        if (cfg.persona) persona.value = cfg.persona;
+      });
+    })();
+  </script>
+</body>
+</html>
+
