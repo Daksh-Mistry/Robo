@@ -24,7 +24,7 @@ try:
 except Exception:
     PICAMERA2_AVAILABLE = False
 
-import cv2
+# DO NOT import cv2 at module level — it blocks! Lazy-import inside functions.
 
 # Configurable defaults
 DEVICE_PATH = "/dev/video0"
@@ -34,59 +34,90 @@ CAPTURE_FPS = 20
 # Internal state
 _cam = None
 _mode = None  # "picamera2", "v4l2", or "mock"
+_init_lock = __import__('threading').Lock()
+_init_started = False
 
 def start_capture(width=None, height=None, fps=None):
-    global _cam, _mode
+    """Start camera in background thread to avoid blocking main thread."""
+    global _cam, _mode, _init_started
+    
+    # Prevent multiple concurrent init attempts
+    with _init_lock:
+        if _init_started or _cam is not None:
+            return _cam is not None
+        _init_started = True
+    
     w = width or REQUEST_SIZE[0]
     h = height or REQUEST_SIZE[1]
     fps = fps or CAPTURE_FPS
 
-    if PICAMERA2_AVAILABLE:
+    def _init_camera():
+        global _cam, _mode
+        
+        if PICAMERA2_AVAILABLE:
+            try:
+                logger.info("Attempting Picamera2 initialization...")
+                picam = Picamera2()
+                logger.info("Picamera2 created, configuring...")
+                config = picam.create_preview_configuration({"size": (w, h)})
+                picam.configure(config)
+                logger.info("Starting Picamera2...")
+                picam.start()
+                _cam = picam
+                _mode = "picamera2"
+                logger.info("Camera: started Picamera2 %dx%d", w, h)
+                return
+            except Exception as e:
+                logger.warning("Picamera2 start failed: %s. Falling back to V4L2.", e)
+                _cam = None
+
+        # Fallback to OpenCV V4L2 — lazy-import cv2 here
         try:
-            picam = Picamera2()
-            config = picam.create_preview_configuration({"size": (w, h)})
-            picam.configure(config)
-            picam.start()
-            _cam = picam
-            _mode = "picamera2"
-            logger.info("Camera: started Picamera2 %dx%d", w, h)
-            return True
+            import cv2
+            logger.info("Attempting V4L2 initialization...")
+            cap = cv2.VideoCapture(DEVICE_PATH, cv2.CAP_V4L2)
+            # request resolution
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+            cap.set(cv2.CAP_PROP_FPS, fps)
+            # small sleep to let device warm up
+            time.sleep(0.15)
+            if cap.isOpened():
+                _cam = cap
+                _mode = "v4l2"
+                logger.info("Camera: started V4L2 %s (%dx%d)", DEVICE_PATH, w, h)
+                return
+            else:
+                logger.warning("V4L2 VideoCapture failed to open.")
         except Exception as e:
-            logger.warning("Picamera2 start failed: %s. Falling back to V4L2.", e)
+            logger.exception("V4L2 start exception: %s", e)
 
-    # Fallback to OpenCV V4L2
-    try:
-        cap = cv2.VideoCapture(DEVICE_PATH, cv2.CAP_V4L2)
-        # request resolution
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
-        cap.set(cv2.CAP_PROP_FPS, fps)
-        # small sleep to let device warm up
-        time.sleep(0.15)
-        if cap.isOpened():
-            _cam = cap
-            _mode = "v4l2"
-            logger.info("Camera: started V4L2 %s (%dx%d)", DEVICE_PATH, w, h)
-            return True
-        else:
-            logger.warning("V4L2 VideoCapture failed to open.")
-    except Exception as e:
-        logger.exception("V4L2 start exception: %s", e)
+        # Last resort: mock
+        _cam = None
+        _mode = "mock"
+        logger.warning("No camera available, switching to MOCK mode.")
 
-    # Last resort: mock
-    _cam = None
-    _mode = "mock"
-    logger.error("No camera available, switching to MOCK mode.")
-    return False
+    # Start initialization in a background thread to avoid blocking
+    init_thread = __import__('threading').Thread(target=_init_camera, daemon=True)
+    init_thread.start()
+    
+    # Return True immediately (initialization happens in background)
+    return True
 def read_frame(timeout_s=1.0):
     """
     Returns (ok, frame_bgr)
     ok = False => no frame (mock or failure)
+    Waits briefly for camera to initialize if needed.
     """
     global _cam, _mode
 
+    # If camera not yet initialized, wait a bit for background init to complete
+    if _cam is None and _mode is None:
+        time.sleep(0.1)
+
     if _mode == "picamera2" and _cam is not None:
         try:
+            import cv2
             # Picamera2 does NOT support timeout= argument on capture_array()
             arr = _cam.capture_array()
 

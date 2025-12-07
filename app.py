@@ -110,28 +110,46 @@ def index():
     return render_template_string(HTML_UI)
 
 
+@app.route("/test_frame")
+def test_frame():
+    """Return the latest JPEG frame as a single image (not streaming)."""
+    if _latest_frame_jpeg is None:
+        return "No frame available yet", 503
+    
+    return Response(_latest_frame_jpeg, mimetype="image/jpeg")
+
+
+# ----------------------------------------------------------
+#  MJPEG STREAMING ENDPOINT
+# Global variable to store the latest frame for streaming
+_latest_frame_jpeg = None
+
 # ----------------------------------------------------------
 #  MJPEG STREAMING ENDPOINT
 # ----------------------------------------------------------
 @app.route("/video_feed")
 def video_feed():
+    """Serve MJPEG stream by continuously sending frames."""
+    import time as time_module
+    
     def stream():
         while True:
-            ok, frame_bgr = get_frame()
-            if not ok or frame_bgr is None:
-                time.sleep(0.05)
-                continue
             try:
-                import cv2
-                _, jpeg_bytes = cv2.imencode('.jpg', frame_bgr)
-                yield (b"--frame\r"
-                       b"Content-Type: image/jpeg\r\r" +
-                       jpeg_bytes.tobytes() + b"\r")
+                frame_data = _latest_frame_jpeg  # No lock, just read
+                if frame_data is None:
+                    time_module.sleep(0.05)
+                    continue
+                
+                boundary = b'--frame\r\n'
+                header = b'Content-Type: image/jpeg\r\nContent-Length: ' + str(len(frame_data)).encode() + b'\r\n\r\n'
+                footer = b'\r\n'
+                
+                yield boundary + header + frame_data + footer
+                
             except Exception:
-                time.sleep(0.05)
-
-    return Response(stream(),
-                    mimetype="multipart/x-mixed-replace; boundary=frame")
+                time_module.sleep(0.1)
+    
+    return Response(stream(), mimetype='multipart/x-mixed-replace; boundary=frame')
 
 
 # ----------------------------------------------------------
@@ -165,20 +183,29 @@ def chat_message(data):
 #  AI PIPELINE LOOP
 # ----------------------------------------------------------
 def pipeline_loop():
+    global _latest_frame_jpeg
     send_log("[SYSTEM] Pipeline started.")
 
     while RUN_PIPELINE:
-        if CURRENT_MODE != "auto":
-            time.sleep(0.1)
-            continue
-
+        # Always capture frame for streaming, regardless of mode
         ok, frame_bgr = get_frame()
         if not ok or frame_bgr is None:
             time.sleep(0.05)
             continue
         frame = frame_bgr
 
-        # ensure we have frame bytes for verifier
+        # Store JPEG for streaming (without lock for speed)
+        try:
+            import cv2
+            _, jpeg_data = cv2.imencode('.jpg', frame_bgr, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            _latest_frame_jpeg = jpeg_data.tobytes()
+        except Exception:
+            pass
+
+        # Skip AI processing if not in auto mode
+        if CURRENT_MODE != "auto":
+            time.sleep(0.1)
+            continue
         frame_bytes = frame if isinstance(frame, (bytes, bytearray)) else None
         if frame_bytes is None:
             try:
@@ -262,12 +289,11 @@ def pipeline_loop():
 if __name__ == "__main__":
     start_capture(1280, 720)
 
-    # Background AI loop
-    th = threading.Thread(target=pipeline_loop, daemon=True)
-    th.start()
+    print("Starting main robot loop...")
+    threading.Thread(target=pipeline_loop, daemon=True).start()
 
-    send_log("[SYSTEM] Server online (DEV MODE).")
-    socketio.run(app, host="0.0.0.0", port=5000)
+    # Run with Flask-SocketIO
+    socketio.run(app, host="0.0.0.0", port=5000, allow_unsafe_werkzeug=True)
 
 
 

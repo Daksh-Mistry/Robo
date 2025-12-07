@@ -7,9 +7,11 @@ Windows-safe (no Pi libs needed).
 
 import os
 import threading
-from flask_socketio import SocketIO, emit
 import yaml
-import os
+
+# Lazy-import flask_socketio to avoid blocking on import
+# from flask_socketio import SocketIO, emit
+# (will import inside init_socketio)
 
 # SocketIO instance created in app.py and imported here
 socketio = None
@@ -34,6 +36,7 @@ def _save_config(cfg: dict):
 def init_socketio(app):
     """Called by app.py to create SocketIO instance."""
     global socketio
+    from flask_socketio import SocketIO
     socketio = SocketIO(app, cors_allowed_origins="*")
     return socketio
 
