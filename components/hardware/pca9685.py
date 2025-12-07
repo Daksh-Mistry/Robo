@@ -71,3 +71,33 @@ def set_servo_angle(channel: int, angle: float, min_us: int, max_us: int):
     a = max(0.0, min(180.0, float(angle)))
     pulse = int(min_us + (max_us - min_us) * (a / 180.0))
     set_servo_pulse_us(channel, pulse)
+
+
+# ------------------------------------------------------------------
+# Backwards-compatible wrapper used by older tools/tests
+# ------------------------------------------------------------------
+class _PCAWrapper:
+    def __init__(self):
+        # Ensure hardware is initialised (may be None for mock)
+        init()
+
+    def set_servo_us(self, channel: int, us: int):
+        """Set servo using microseconds (legacy API name)."""
+        set_servo_pulse_us(channel, int(us))
+
+    def set_servo_angle(self, channel: int, angle: float, min_us: int = 500, max_us: int = 2500):
+        set_servo_angle(channel, angle, min_us, max_us)
+
+    def deinit(self):
+        global _pca
+        try:
+            if _pca is not None and hasattr(_pca, 'deinit'):
+                _pca.deinit()
+        except Exception:
+            pass
+        _pca = None
+
+
+def create_pca():
+    """Factory for PCA wrapper to preserve older API used in tools/tests."""
+    return _PCAWrapper()

@@ -14,6 +14,23 @@ import os
 # SocketIO instance created in app.py and imported here
 socketio = None
 
+# simple config helpers (mirrors app.py approach)
+_CONFIG_PATH = os.path.join(os.getcwd(), "config.yaml")
+
+def _load_config():
+    try:
+        with open(_CONFIG_PATH, "r") as f:
+            return yaml.safe_load(f) or {}
+    except Exception:
+        return {}
+
+def _save_config(cfg: dict):
+    try:
+        with open(_CONFIG_PATH, "w") as f:
+            yaml.safe_dump(cfg, f)
+    except Exception:
+        pass
+
 def init_socketio(app):
     """Called by app.py to create SocketIO instance."""
     global socketio
@@ -101,36 +118,45 @@ def _emit_config(sio):
     cfg = _load_config()
     sio.emit("config_update", cfg)
 
-@socketio.on("get_config")
-def handle_get_config():
-    _emit_config(socketio)
+def register_socket_handlers():
+    """Register event handlers that cannot be applied at import time.
 
-@socketio.on("toggle_overlay")
-def handle_toggle_overlay(data):
-    cfg = _load_config()
-    dev = cfg.setdefault("dev", {})
-    dev["enable_overlay"] = bool(data.get("enable", True))
-    _save_config(cfg)
-    _emit_config(socketio)
+    Call this after `init_socketio(app)` so `socketio` is a real SocketIO
+    instance. This avoids decorators running when `socketio` is still None.
+    """
+    if not socketio:
+        return
 
-@socketio.on("toggle_mocker")
-def handle_toggle_mocker(data):
-    cfg = _load_config()
-    dev = cfg.setdefault("dev", {})
-    dev["use_detection_mocker"] = bool(data.get("enable", True))
-    _save_config(cfg)
-    _emit_config(socketio)
+    @socketio.on("get_config")
+    def handle_get_config():
+        _emit_config(socketio)
 
-@socketio.on("set_mode")
-def handle_set_mode(data):
-    cfg = _load_config()
-    cfg["mode"] = data.get("mode", "auto")
-    _save_config(cfg)
-    _emit_config(socketio)
+    @socketio.on("toggle_overlay")
+    def handle_toggle_overlay(data):
+        cfg = _load_config()
+        dev = cfg.setdefault("dev", {})
+        dev["enable_overlay"] = bool(data.get("enable", True))
+        _save_config(cfg)
+        _emit_config(socketio)
 
-@socketio.on("set_persona")
-def handle_set_persona(data):
-    cfg = _load_config()
-    cfg["persona"] = data.get("persona", "normal")
-    _save_config(cfg)
-    _emit_config(socketio)
+    @socketio.on("toggle_mocker")
+    def handle_toggle_mocker(data):
+        cfg = _load_config()
+        dev = cfg.setdefault("dev", {})
+        dev["use_detection_mocker"] = bool(data.get("enable", True))
+        _save_config(cfg)
+        _emit_config(socketio)
+
+    @socketio.on("set_mode")
+    def handle_set_mode(data):
+        cfg = _load_config()
+        cfg["mode"] = data.get("mode", "auto")
+        _save_config(cfg)
+        _emit_config(socketio)
+
+    @socketio.on("set_persona")
+    def handle_set_persona(data):
+        cfg = _load_config()
+        cfg["persona"] = data.get("persona", "normal")
+        _save_config(cfg)
+        _emit_config(socketio)

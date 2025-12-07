@@ -1,189 +1,142 @@
-﻿"""
-vision_capture.py
-Laptop-first webcam capture module.
-- Works on Windows (OpenCV)
-- Falls back to mock frames if no camera
-- Pi-ready (detects /dev/video0 later)
+﻿# components/vision/vision_capture.py
 """
+Unified camera handler:
+- Uses Picamera2 (libcamera) when available (preferred on Pi).
+- Falls back to OpenCV V4L2 on /dev/video0.
+- Exposes start_capture(), read_frame(), stop_capture().
+- read_frame() returns (ok:bool, bgr_frame:np.ndarray or None)
+"""
+
+import time
+import logging
+import numpy as np
+
+logger = logging.getLogger("vision_capture")
+logger.setLevel(logging.INFO)
+
+USE_MOCK = False
+
+# Try Picamera2 first
+try:
+    from picamera2 import Picamera2, Preview
+    from libcamera import Transform
+    PICAMERA2_AVAILABLE = True
+except Exception:
+    PICAMERA2_AVAILABLE = False
 
 import cv2
 
+# Configurable defaults
+DEVICE_PATH = "/dev/video0"
+REQUEST_SIZE = (1280, 720)  # width, height
+CAPTURE_FPS = 20
 
-import yaml
-import os
-from components.ai.detection_mocker import get_detections
-import time
-import platform
-import threading
-import numpy as np
+# Internal state
+_cam = None
+_mode = None  # "picamera2", "v4l2", or "mock"
 
-# ---------- dynamic config helpers (reads config.yaml) ----------
-import yaml, os, time
-_CONFIG_PATH = os.path.join(os.getcwd(), "config.yaml")
-_config_last_load = 0
-_config_cache = {}
+def start_capture(width=None, height=None, fps=None):
+    global _cam, _mode
+    w = width or REQUEST_SIZE[0]
+    h = height or REQUEST_SIZE[1]
+    fps = fps or CAPTURE_FPS
 
-def _load_config(force=False, ttl=1.0):
-    """Read config.yaml with a small TTL cache (seconds)."""
-    global _config_last_load, _config_cache
-    now = time.time()
-    if not force and (now - _config_last_load) < ttl and _config_cache:
-        return _config_cache
+    if PICAMERA2_AVAILABLE:
+        try:
+            picam = Picamera2()
+            config = picam.create_preview_configuration({"size": (w, h)})
+            picam.configure(config)
+            picam.start()
+            _cam = picam
+            _mode = "picamera2"
+            logger.info("Camera: started Picamera2 %dx%d", w, h)
+            return True
+        except Exception as e:
+            logger.warning("Picamera2 start failed: %s. Falling back to V4L2.", e)
+
+    # Fallback to OpenCV V4L2
     try:
-        with open(_CONFIG_PATH, "r") as f:
-            cfg = yaml.safe_load(f) or {}
-    except Exception:
-        cfg = {}
-    _config_cache = cfg
-    _config_last_load = now
-    return cfg
-
-# load dev config toggles
-CONFIG_PATH = os.path.join(os.getcwd(), 'config.yaml')
-try:
-    cfg = yaml.safe_load(open(CONFIG_PATH)) or {}
-except Exception:
-    cfg = {}
-DEV_CFG = cfg.get('dev', {})
-ENABLE_OVERLAY = DEV_CFG.get('enable_overlay', True)
-USE_DETECTION_MOCKER = DEV_CFG.get('use_detection_mocker', True)
-class VisionCapture:
-    def __init__(self, width=640, height=480, fps=15):
-        self.width = width
-        self.height = height
-        self.fps = fps
-        self.capture = None
-        self.last_frame = None
-        self.running = False
-        self.mock_mode = False
-
-        if platform.system().lower() == "windows":
-            self.device_index = 0   # Laptop webcam
+        cap = cv2.VideoCapture(DEVICE_PATH, cv2.CAP_V4L2)
+        # request resolution
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        cap.set(cv2.CAP_PROP_FPS, fps)
+        # small sleep to let device warm up
+        time.sleep(0.15)
+        if cap.isOpened():
+            _cam = cap
+            _mode = "v4l2"
+            logger.info("Camera: started V4L2 %s (%dx%d)", DEVICE_PATH, w, h)
+            return True
         else:
-            self.device_index = "/dev/video0"
+            logger.warning("V4L2 VideoCapture failed to open.")
+    except Exception as e:
+        logger.exception("V4L2 start exception: %s", e)
 
-        # Try to open camera
+    # Last resort: mock
+    _cam = None
+    _mode = "mock"
+    logger.error("No camera available, switching to MOCK mode.")
+    return False
+def read_frame(timeout_s=1.0):
+    """
+    Returns (ok, frame_bgr)
+    ok = False => no frame (mock or failure)
+    """
+    global _cam, _mode
+
+    if _mode == "picamera2" and _cam is not None:
         try:
-            self.capture = cv2.VideoCapture(self.device_index)
-            if not self.capture.isOpened():
-                print("[vision] No webcam detected, switching to mock frames.")
-                self.mock_mode = True
-        except Exception:
-            print("[vision] Error opening camera, switching to mock frames.")
-            self.mock_mode = True
+            start = time.time()
+            arr = _cam.capture_array(timeout=timeout_s)
+            # arr may be HxWx3 (RGB) or HxWx4 (RGBA) or other; normalize
+            if arr is None:
+                return False, None
+            if arr.ndim == 3 and arr.shape[2] == 4:
+                arr = arr[:, :, :3]
+            # Picamera2 returns RGB by default; convert to BGR for OpenCV consumers
+            bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+            return True, bgr
+        except Exception as e:
+            logger.warning("Picamera2 read failed: %s", e)
+            return False, None
 
-    def _mock_loop(self):
-        """Generate moving colored mock frames."""
-        t = 0
-        while self.running:
-            frame = np.zeros((self.height, self.width, 3), dtype=np.uint8)
-            cv2.putText(frame, f"MOCK FRAME t={t}", (30, 80),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0,255,0), 2)
-            self.last_frame = frame
-            t += 1
-            time.sleep(1 / self.fps)
-
-    def _capture_loop(self):
-        """Capture real webcam frames."""
-        while self.running:
-            ret, frame = self.capture.read()
-            if not ret:
-                print("[vision] camera read failed; switching to mock.")
-                self.mock_mode = True
-                break
-            frame = cv2.resize(frame, (self.width, self.height))
-            self.last_frame = frame
-            time.sleep(1 / self.fps)
-
-        # fallback mock mode
-        if self.mock_mode:
-            self._mock_loop()
-
-    def start(self):
-        if self.running:
-            return
-        self.running = True
-        th = threading.Thread(target=self._mock_loop if self.mock_mode else self._capture_loop,
-                              daemon=True)
-        th.start()
-        print("[vision] capture started. mock=", self.mock_mode)
-
-    def stop(self):
-        self.running = False
-        if self.capture:
-            self.capture.release()
-        print("[vision] capture stopped.")
-
-    def get_frame(self):
-        """Return JPEG bytes."""
-        if self.last_frame is None:
-            # Return a placeholder frame
-            frame = np.zeros((self.height, self.width, 3), dtype=np.uint8)
-        else:
-            frame = self.last_frame.copy()
-        # --- dynamic detection + overlay (dev-config controlled) ---
-        cfg = _load_config()
-        dev_cfg = cfg.get("dev", {})
-
-        # choose detector (mocker or local model)
-        use_mocker = bool(dev_cfg.get("use_detection_mocker", USE_DETECTION_MOCKER))
-        if use_mocker:
-            try:
-                # detection_mocker exports get_detections(frame)
-                from components.ai.detection_mocker import get_detections as _get_detections_fn
-                detections = _get_detections_fn(frame)
-            except Exception:
-                detections = []
-        else:
-            try:
-                detections = detect_frame(frame)  # implement elsewhere if needed
-            except Exception:
-                detections = []
-
-        # overlay drawing (minimal & safe)
-        enable_overlay = bool(dev_cfg.get("enable_overlay", ENABLE_OVERLAY))
-        if enable_overlay:
-            try:
-                for d in (detections or []):
-                    try:
-                        bbox = d.get("bbox")
-                        label = d.get("label", "obj")
-                        if bbox and len(bbox) >= 4:
-                            x, y, w, h = bbox[:4]
-                            try:
-                                cv2.rectangle(frame, (int(x), int(y)), (int(x + w), int(y + h)), (0, 0, 255), 2)
-                                cv2.putText(frame, f"{label} {d.get('confidence',0):.2f}", (int(x), int(y) - 6),
-                                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-                            except Exception:
-                                pass
-                    except Exception:
-                        continue
-            except Exception:
-                pass
-
-        ok, jpg = cv2.imencode('.jpg', frame)
-        return jpg.tobytes()
-
-# global instance
-vision = VisionCapture()
-
-def start_capture():
-    vision.start()
-
-def get_frame():
-    return vision.get_frame()
-
-
-def draw_detections(frame, detections):
-    """Draw simple bbox + label on BGR frame (cv2 image)."""
-    for d in (detections or []):
+    if _mode == "v4l2" and _cam is not None:
         try:
-            x, y, w, h = d.get('bbox', [0, 0, 0, 0])
-            conf = d.get('confidence', 0.0)
-            label = f"{d.get('label','obj')} {conf:.2f}"
-            x2 = int(x + w); y2 = int(y + h)
-            cv2.rectangle(frame, (int(x), int(y)), (x2, y2), (0,128,255), 2)
-            cv2.putText(frame, label, (int(x), max(10, int(y)-6)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255,255,255), 1)
-        except Exception:
-            continue
+            ok, frame = _cam.read()
+            if not ok or frame is None:
+                return False, None
+            # frame is usually BGR already
+            return True, frame
+        except Exception as e:
+            logger.warning("V4L2 read failed: %s", e)
+            return False, None
 
+    # Mock path: return placeholder image or None
+    return False, None
+
+def stop_capture():
+    global _cam, _mode
+    try:
+        if _mode == "picamera2" and _cam is not None:
+            _cam.stop()
+        elif _mode == "v4l2" and _cam is not None:
+            _cam.release()
+    except Exception as e:
+        logger.warning("Error stopping camera: %s", e)
+    finally:
+        _cam = None
+        _mode = None
+def is_mock():
+    return _mode == "mock"
+
+# small self-test when run directly
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    ok = start_capture()
+    print("started:", ok, "mode:", _mode)
+    for i in range(5):
+        ok, f = read_frame()
+        print("frame", i, "ok:", ok, "type:", None if f is None else f.shape)
+        time.sleep(0.2)
+    stop_capture()

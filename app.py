@@ -13,7 +13,7 @@ import time
 import threading
 from flask import Flask, Response, render_template_string
 
-from components.ui.vision_capture import start_capture, get_frame
+from components.ui.vision_capture import start_capture, read_frame as get_frame
 from components.ai.verifier_client import send_frame
 from components.ai.persona_manager import persona
 from components.ai.detection_mocker import get_detections
@@ -25,6 +25,7 @@ from components.ui.socketio_server import (
     send_log,
     send_mode_update
 )
+from components.ui.socketio_server import register_socket_handlers
 
 # small helper to read config.yaml (same as vision_capture)
 import yaml, os, time
@@ -50,6 +51,7 @@ def frame_to_bytes(frame):
 # ----------------------------------------------------------
 app = Flask(__name__)
 socketio = init_socketio(app)
+register_socket_handlers()
 
 CURRENT_MODE = "manual"   # manual | auto
 RUN_PIPELINE = True       # background loop flag
