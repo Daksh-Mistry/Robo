@@ -1,60 +1,73 @@
-﻿"""
-components/hardware/pca9685.py
-Portable PCA9685 wrapper: uses real Adafruit driver on Linux (Pi) if available,
-falls back to MockPCA when not available (Windows dev).
-API:
-  - detect() -> bool
-  - set_servo_us(channel, us)
-  - deinit()
+﻿# components/hardware/pca9685.py
 """
-import sys, platform, time
+PCA9685 servo driver helper (minimal, safe).
+Exposes: set_servo_pulse_us(channel, pulse_us) and set_servo_angle(channel, angle, min_us, max_us)
+Assumes frequency 50Hz (20ms period). 12-bit resolution (4096).
+"""
+import time
+try:
+    import board
+    import busio
+    from adafruit_pca9685 import PCA9685
+except Exception:
+    # When running on Windows or without hardware, keep a light fallback
+    board = None
+    PCA9685 = None
 
-# If running on Linux and adafruit libs exist we'll use them; else use mock
-USE_REAL = False
-if platform.system().lower() == "linux":
+FREQUENCY = 50  # Hz
+_PERIOD_US = 1_000_000 // FREQUENCY  # 20,000 us
+
+_i2c = None
+_pca = None
+
+def init(create_if_missing=True):
+    global _i2c, _pca
+    if _pca is not None:
+        return _pca
     try:
-        import board, busio
-        from adafruit_pca9685 import PCA9685
-        USE_REAL = True
+        import busio, board
+        _i2c = busio.I2C(board.SCL, board.SDA)
+        _pca = PCA9685(_i2c)
+        _pca.frequency = FREQUENCY
+        return _pca
     except Exception:
-        USE_REAL = False
+        _pca = None
+        return None
 
-class MockPCA:
-    def __init__(self, addr=0x40):
-        self.addr = addr
-        self._channels = [0]*16
-        self.frequency = 50
-        print("[MOCK PCA] initialized at 0x%02x" % self.addr)
-    def detect(self):
-        return True
-    def set_servo_us(self, channel, us):
-        self._channels[channel] = us
-        print(f"[MOCK PCA] ch{channel} -> {us}us")
-    def deinit(self):
-        print("[MOCK PCA] deinit")
+def _pulse_us_to_duty(pulse_us: int) -> int:
+    """
+    Convert pulse width in microseconds to 12-bit duty cycle value for PCA9685.
+    """
+    # duty = pulse_us / period_us * 4096
+    duty = int(pulse_us * 4096 / _PERIOD_US)
+    if duty < 0: duty = 0
+    if duty > 0xFFFF: duty = 0xFFFF
+    return duty
 
-if USE_REAL:
-    class PCAWrapper:
-        def __init__(self, i2c_bus=1, addr=0x40, freq=50):
-            i2c = busio.I2C(board.SCL, board.SDA)
-            self.pca = PCA9685(i2c, address=addr)
-            self.pca.frequency = freq
-            self.addr = addr
-        def detect(self):
-            return True
-        def set_servo_us(self, channel, us):
-            # convert microseconds to 16bit duty
-            period_us = 1_000_000.0 / self.pca.frequency
-            duty = int(max(0, min(0xFFFF, (us/period_us) * 0xFFFF)))
-            self.pca.channels[channel].duty_cycle = duty
-        def deinit(self):
-            self.pca.deinit()
-else:
-    class PCAWrapper(MockPCA):
-        def __init__(self, addr=0x40, freq=50):
-            super().__init__(addr)
-            self.frequency = freq
+def set_servo_pulse_us(channel: int, pulse_us: int):
+    """
+    Set raw servo pulse (microseconds) on given channel.
+    Clamps to [0, period_us].
+    """
+    pulse_us = int(max(0, min(_PERIOD_US, pulse_us)))
+    duty = _pulse_us_to_duty(pulse_us)
+    if _pca is None:
+        # no hardware: just log or ignore
+        # print(f"[PCA MOCK] ch{channel} pulse {pulse_us}us duty {duty}")
+        return
+    try:
+        # adafruit_pca9685 channels accept .duty_cycle (16-bit)
+        _pca.channels[channel].duty_cycle = duty
+    except Exception:
+        # on errors, try re-init once
+        init()
+        if _pca:
+            _pca.channels[channel].duty_cycle = duty
 
-# factory
-def create_pca(addr=0x40, freq=50):
-    return PCAWrapper(addr=addr, freq=freq)
+def set_servo_angle(channel: int, angle: float, min_us: int, max_us: int):
+    """
+    Map angle [0..180] to pulse_us between min_us..max_us and set it.
+    """
+    a = max(0.0, min(180.0, float(angle)))
+    pulse = int(min_us + (max_us - min_us) * (a / 180.0))
+    set_servo_pulse_us(channel, pulse)
