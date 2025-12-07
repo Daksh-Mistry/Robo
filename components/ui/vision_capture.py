@@ -87,32 +87,31 @@ def read_frame(timeout_s=1.0):
 
     if _mode == "picamera2" and _cam is not None:
         try:
-            start = time.time()
-            arr = _cam.capture_array(timeout=timeout_s)
-            # arr may be HxWx3 (RGB) or HxWx4 (RGBA) or other; normalize
+            # Picamera2 does NOT support timeout= argument on capture_array()
+            arr = _cam.capture_array()
+
             if arr is None:
                 return False, None
+
+            # if RGBA ? make it RGB
             if arr.ndim == 3 and arr.shape[2] == 4:
                 arr = arr[:, :, :3]
-            # Picamera2 returns RGB by default; convert to BGR for OpenCV consumers
+
+            # convert RGB -> BGR (OpenCV format)
             bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
             return True, bgr
         except Exception as e:
             logger.warning("Picamera2 read failed: %s", e)
             return False, None
 
+    # V4L2 fallback
     if _mode == "v4l2" and _cam is not None:
-        try:
-            ok, frame = _cam.read()
-            if not ok or frame is None:
-                return False, None
-            # frame is usually BGR already
-            return True, frame
-        except Exception as e:
-            logger.warning("V4L2 read failed: %s", e)
+        ok, frame = _cam.read()
+        if not ok or frame is None:
             return False, None
+        return True, frame
 
-    # Mock path: return placeholder image or None
+    # Mock fallback
     return False, None
 
 def stop_capture():

@@ -117,10 +117,18 @@ def index():
 def video_feed():
     def stream():
         while True:
-            frame = get_frame()
-            yield (b"--frame\r"
-                   b"Content-Type: image/jpeg\r\r" +
-                   frame + b"\r")
+            ok, frame_bgr = get_frame()
+            if not ok or frame_bgr is None:
+                time.sleep(0.05)
+                continue
+            try:
+                import cv2
+                _, jpeg_bytes = cv2.imencode('.jpg', frame_bgr)
+                yield (b"--frame\r"
+                       b"Content-Type: image/jpeg\r\r" +
+                       jpeg_bytes.tobytes() + b"\r")
+            except Exception:
+                time.sleep(0.05)
 
     return Response(stream(),
                     mimetype="multipart/x-mixed-replace; boundary=frame")
@@ -164,7 +172,11 @@ def pipeline_loop():
             time.sleep(0.1)
             continue
 
-        frame = get_frame()
+        ok, frame_bgr = get_frame()
+        if not ok or frame_bgr is None:
+            time.sleep(0.05)
+            continue
+        frame = frame_bgr
 
         # ensure we have frame bytes for verifier
         frame_bytes = frame if isinstance(frame, (bytes, bytearray)) else None
@@ -248,7 +260,7 @@ def pipeline_loop():
 #  MAIN ENTRY POINT
 # ----------------------------------------------------------
 if __name__ == "__main__":
-    start_capture()
+    start_capture(1280, 720)
 
     # Background AI loop
     th = threading.Thread(target=pipeline_loop, daemon=True)
