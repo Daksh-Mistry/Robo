@@ -1,27 +1,11 @@
-﻿ # config.yaml - hardware & runtime config (editable)
-network:
-  verifier_host: auto
-  verifier_port: 9000
-  auth_token: CHANGE_ME
-
+audio:
+  default_tts: pyttsx3
+  memes_dir: ./audio/memes
+dev:
+  enable_overlay: true
+  use_detection_mocker: true
 hardware:
-  pi_model: raspberrypi4
   i2c_bus: 1
-  pca9685:
-    present: true
-    i2c_addr: 0x40
-    vplus_powered: true
-  servo:
-    pan_channel: 0
-    tilt_channel: 1
-    pan:
-      min_us: 500
-      center_us: 1500
-      max_us: 2500
-    tilt:
-      min_us: 500
-      center_us: 1500
-      max_us: 2500
   motors:
     driver: l298n
     ena_pin: 18
@@ -30,38 +14,66 @@ hardware:
     in2: 27
     in3: 23
     in4: 24
+  pca9685:
+    i2c_addr: 64
+    present: true
+    vplus_powered: true
+  pi_model: raspberrypi4
+  relay:
+    pump_pin: 17
   sensors:
     flame_5in1:
       enabled: true
-      pins: [5,6,12,16,20]
+      pins:
+      - 5
+      - 6
+      - 12
+      - 16
+      - 20
     flame_single:
-      - pin: 19
-      - pin: 26
-      - pin: 21
+    - pin: 19
+    - pin: 26
+    - pin: 21
     ir:
       enabled: true
-      pins: [10,9]   # extendable
-    ultrasonic:
-      enabled: false
-      trig_pin: 4
-      echo_pin: 25
+      pins:
+      - 10
+      - 9
     lidar:
       enabled: false
-      type: TF-LC02
       serial_port: /dev/ttyAMA0
-  relay:
-    pump_pin: 17
-audio:
-  memes_dir: ./audio/memes
-  default_tts: pyttsx3
+      type: TF-LC02
+    ultrasonic:
+      echo_pin: 25
+      enabled: false
+      trig_pin: 4
+  servo:
+    pan:
+      center_us: 1790
+      max_us: 3000
+      min_us: 580
+    pan_channel: 0
+    tilt:
+      center_us: 1725
+      max_us: 2250
+      min_us: 1200
+    tilt_channel: 1
+network:
+  auth_token: CHANGE_ME
+  verifier_host: auto
+  verifier_port: 9000
 safety:
+  allow_auto_pump_if_preapproved: true
   human_proximity_block_pump: true
   verifier_timeout_sec: 1.0
-  allow_auto_pump_if_preapproved: true
-
-
-
-dev:
-  enable_overlay: true
-  use_detection_mocker: true
-
+servos:
+  pan:
+    center_us: 1790
+    channel: 1
+    max_us: 3000
+    min_us: 580
+  tilt:
+    center_us: 1725
+    channel: 0
+    max_us: 2250
+    min_us: 1300

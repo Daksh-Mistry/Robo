@@ -37,123 +37,124 @@ _mode = None  # "picamera2", "v4l2", or "mock"
 _init_lock = __import__('threading').Lock()
 _init_started = False
 
-def start_capture(width=None, height=None, fps=None):
-    """Start camera in background thread to avoid blocking main thread."""
-    global _cam, _mode, _init_started
-    
-    # Prevent multiple concurrent init attempts
-    with _init_lock:
-        if _init_started or _cam is not None:
-            return _cam is not None
-        _init_started = True
-    
-    w = width or REQUEST_SIZE[0]
-    h = height or REQUEST_SIZE[1]
-    fps = fps or CAPTURE_FPS
-
-    def _init_camera():
-        global _cam, _mode
-        
-        if PICAMERA2_AVAILABLE:
-            try:
-                logger.info("Attempting Picamera2 initialization...")
-                picam = Picamera2()
-                logger.info("Picamera2 created, configuring...")
-                config = picam.create_preview_configuration({"size": (w, h)})
-                picam.configure(config)
-                logger.info("Starting Picamera2...")
-                picam.start()
-                _cam = picam
-                _mode = "picamera2"
-                logger.info("Camera: started Picamera2 %dx%d", w, h)
-                return
-            except Exception as e:
-                logger.warning("Picamera2 start failed: %s. Falling back to V4L2.", e)
-                _cam = None
-
-        # Fallback to OpenCV V4L2 — lazy-import cv2 here
-        try:
-            import cv2
-            logger.info("Attempting V4L2 initialization...")
-            cap = cv2.VideoCapture(DEVICE_PATH, cv2.CAP_V4L2)
-            # request resolution
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
-            cap.set(cv2.CAP_PROP_FPS, fps)
-            # small sleep to let device warm up
-            time.sleep(0.15)
-            if cap.isOpened():
-                _cam = cap
-                _mode = "v4l2"
-                logger.info("Camera: started V4L2 %s (%dx%d)", DEVICE_PATH, w, h)
-                return
-            else:
-                logger.warning("V4L2 VideoCapture failed to open.")
-        except Exception as e:
-            logger.exception("V4L2 start exception: %s", e)
-
-        # Last resort: mock
-        _cam = None
-        _mode = "mock"
-        logger.warning("No camera available, switching to MOCK mode.")
-
-    # Start initialization in a background thread to avoid blocking
-    init_thread = __import__('threading').Thread(target=_init_camera, daemon=True)
-    init_thread.start()
-    
-    # Return True immediately (initialization happens in background)
-    return True
-def read_frame(timeout_s=1.0):
+def start_capture(width=1280, height=720):
     """
-    Returns (ok, frame_bgr)
-    ok = False => no frame (mock or failure)
-    Waits briefly for camera to initialize if needed.
+    Start camera: force Picamera2 if available, fall back to V4L2.
+    Returns True on success (or mock fallback), False on fatal failure.
     """
     global _cam, _mode
+    w = width or REQUEST_SIZE[0]
+    h = height or REQUEST_SIZE[1]
 
-    # If camera not yet initialized, wait a bit for background init to complete
-    if _cam is None and _mode is None:
-        time.sleep(0.1)
+    try:
+        # Try Picamera2 first (preferred)
+        from picamera2 import Picamera2
+        import cv2
+        picam = Picamera2()
+        cfg = picam.create_preview_configuration(main={"size": (w, h)})
+        picam.configure(cfg)
+        picam.start()
+        _cam = picam
+        _mode = "picamera2"
+        logger.info("Camera: started Picamera2 %dx%d", w, h)
+        return True
+    except Exception as e:
+        logger.warning("Picamera2 init failed, trying V4L2: %s", e)
 
+    try:
+        import cv2
+        cap = cv2.VideoCapture(DEVICE_PATH, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            logger.warning("V4L2 capture open failed.")
+            try:
+                cap.release()
+            except Exception:
+                pass
+            _cam = None
+            _mode = None
+            return False
+        _cam = cap
+        _mode = "v4l2"
+        logger.info("Camera: started V4L2 %s (%dx%d)", DEVICE_PATH, w, h)
+        return True
+    except Exception as e:
+        logger.exception("V4L2 init failed: %s", e)
+        _cam = None
+        _mode = None
+        return False
+def read_frame(timeout=None):
+    """
+    Returns: (ok:bool, frame_bgr:ndarray|None)
+    - Always returns BGR (cv2 standard).
+    - If Picamera2 returns 4 channels we convert RGBA->BGR.
+    - We rotate 180 degrees to correct upside-down sensor.
+    """
+    global _cam, _mode
+    import cv2, time
     if _mode == "picamera2" and _cam is not None:
         try:
-            import cv2
-            # Picamera2 does NOT support timeout= argument on capture_array()
+            # Picamera2.capture_array() may block; use simple call
             arr = _cam.capture_array()
-
             if arr is None:
                 return False, None
-
-            # if RGBA ? make it RGB
-            if arr.ndim == 3 and arr.shape[2] == 4:
-                arr = arr[:, :, :3]
-
-            # convert RGB -> BGR (OpenCV format)
-            bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
-            return True, bgr
+            # Picamera2 often returns RGBA/XBGR => convert to BGR
+            if len(arr.shape) == 3 and arr.shape[2] == 4:
+                frame = cv2.cvtColor(arr, cv2.COLOR_RGBA2BGR)
+            elif len(arr.shape) == 3 and arr.shape[2] == 3:
+                frame = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+            else:
+                frame = arr
+            # rotate 180 degrees to fix upside-down camera
+            frame = cv2.rotate(frame, cv2.ROTATE_180)
+            return True, frame
+        except TypeError:
+            # older picamera2 versions may not accept timeout param; try again simple
+            try:
+                arr = _cam.capture_array()
+                if arr is None:
+                    return False, None
+                if len(arr.shape) == 3 and arr.shape[2] == 4:
+                    frame = cv2.cvtColor(arr, cv2.COLOR_RGBA2BGR)
+                elif len(arr.shape) == 3 and arr.shape[2] == 3:
+                    frame = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+                else:
+                    frame = arr
+                frame = cv2.rotate(frame, cv2.ROTATE_180)
+                return True, frame
+            except Exception as e:
+                logger.exception("Picamera2 read failed: %s", e)
+                return False, None
         except Exception as e:
-            logger.warning("Picamera2 read failed: %s", e)
+            logger.exception("Picamera2 read failed: %s", e)
             return False, None
 
-    # V4L2 fallback
     if _mode == "v4l2" and _cam is not None:
-        ok, frame = _cam.read()
-        if not ok or frame is None:
+        try:
+            ok, frame = _cam.read()
+            if not ok or frame is None:
+                return False, None
+            # rotate if needed
+            frame = cv2.rotate(frame, cv2.ROTATE_180)
+            return True, frame
+        except Exception as e:
+            logger.exception("V4L2 read failed: %s", e)
             return False, None
-        return True, frame
 
-    # Mock fallback
     return False, None
 
 def stop_capture():
     global _cam, _mode
     try:
         if _mode == "picamera2" and _cam is not None:
-            _cam.stop()
-        elif _mode == "v4l2" and _cam is not None:
-            _cam.release()
-    except Exception as e:
-        logger.warning("Error stopping camera: %s", e)
+            try:
+                _cam.stop()
+            except Exception:
+                pass
+        if _mode == "v4l2" and _cam is not None:
+            try:
+                _cam.release()
+            except Exception:
+                pass
     finally:
         _cam = None
         _mode = None

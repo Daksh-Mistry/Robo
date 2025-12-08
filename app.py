@@ -12,7 +12,7 @@ import os
 import time
 import threading
 from flask import Flask, Response, render_template_string
-
+from components.hardware.servo_manager import init_servo_manager, get_servo_manager
 from components.ui.vision_capture import start_capture, read_frame as get_frame
 from components.ai.verifier_client import send_frame
 from components.ai.persona_manager import persona
@@ -52,6 +52,9 @@ def frame_to_bytes(frame):
 app = Flask(__name__)
 socketio = init_socketio(app)
 register_socket_handlers()
+
+# Initialize servo manager
+servo_mgr = init_servo_manager()
 
 CURRENT_MODE = "manual"   # manual | auto
 RUN_PIPELINE = True       # background loop flag
@@ -180,6 +183,29 @@ def chat_message(data):
 
 
 # ----------------------------------------------------------
+#  SERVO COMMAND HANDLER (UI manual controls)
+# ----------------------------------------------------------
+@socketio.on("servo_command")
+def handle_servo_command(data):
+    """Handle manual servo commands from UI."""
+    cmd = data.get("cmd")
+    if cmd == "pan_left":
+        servo_mgr.move_relative(pan_delta_us=-(data.get("delta_us", 100)))
+    elif cmd == "pan_right":
+        servo_mgr.move_relative(pan_delta_us=data.get("delta_us", 100))
+    elif cmd == "tilt_up":
+        servo_mgr.move_relative(tilt_delta_us=-(data.get("delta_us", 100)))
+    elif cmd == "tilt_down":
+        servo_mgr.move_relative(tilt_delta_us=data.get("delta_us", 100))
+    elif cmd == "move_to":
+        servo_mgr.move_to_us(pan_us=data.get("pan_us"), tilt_us=data.get("tilt_us"))
+    elif cmd == "stop":
+        servo_mgr.stop_move()
+    # emit back current position
+    socketio.emit("servo_pos", servo_mgr.get_positions_us())
+
+
+# ----------------------------------------------------------
 #  AI PIPELINE LOOP
 # ----------------------------------------------------------
 def pipeline_loop():
@@ -254,16 +280,18 @@ def pipeline_loop():
             for act in actions:
                 if isinstance(act, dict):
                     try:
-                        hw = mock
+                        # Handle servo movements
                         if act.get("type") == "move":
-                            delta_pan = act.get("pan_delta_deg", 0)
-                            delta_tilt = act.get("tilt_delta_deg", 0)
-                            try:
-                                hw.set_pan(hw.pan + delta_pan)
-                                hw.set_tilt(hw.tilt + delta_tilt)
-                            except Exception:
-                                pass
-                        if act.get("type") == "pump":
+                            pan_delta = act.get("pan_delta_us", 0)
+                            tilt_delta = act.get("tilt_delta_us", 0)
+                            servo_mgr.move_relative(pan_delta_us=pan_delta, tilt_delta_us=tilt_delta)
+                        elif act.get("type") == "goto":
+                            servo_mgr.move_to_us(pan_us=act.get("pan_us"), tilt_us=act.get("tilt_us"))
+                        elif act.get("type") == "stop":
+                            servo_mgr.stop_move()
+                        # Handle other hardware (pump, etc.)
+                        elif act.get("type") == "pump":
+                            hw = mock
                             try:
                                 hw.pump(act.get("on", False))
                             except Exception:

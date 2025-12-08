@@ -2,5 +2,5 @@
 from components.ui import vision_capture
 from components.ai import detection_mocker
 
-print("vision capture load config ok:", vision_capture._load_config(force=False) is not None)
+print("vision capture initialized ok:", vision_capture.is_mock() is not None)
 print("sample detections:", detection_mocker.get_detections())

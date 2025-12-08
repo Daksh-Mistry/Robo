@@ -1,94 +1,183 @@
 # components/hardware/servo_manager.py
 """
-High-level servo manager.
-Provides smooth moves, clamping and channel mapping.
-
-PAN = channel 1 (horizontal)
-TILT = channel 0 (vertical)
-
-Pulse ranges provided per-user:
-TILT_MIN_US = 1200
-TILT_MAX_US = 2250
-PAN_MIN_US  = 580
-PAN_MAX_US  = 3000
-
-Direction:
-PAN_INCREASE = left (increasing angle moves left)
-TILT_INCREASE = up (increasing angle moves up)
+Servo manager: safe, non-blocking servo control with smoothing, clamping and quick-stop.
 """
-import time, threading
 
-from components.hardware import pca9685
+import threading
+import time
+import yaml
+import os
 
-# mapping & calibration (use your validated numbers)
-PAN_CHANNEL = 1
-TILT_CHANNEL = 0
+# try to import project's PCA wrapper
+from components.hardware.pca9685 import create_pca
 
-# user-provided pulses (microseconds)
-TILT_MIN_US = 1200
-TILT_MAX_US = 2250
-PAN_MIN_US  = 580
-PAN_MAX_US  = 3000
-
-# polarity: set multiplier to 1 or -1 to invert behavior
-PAN_POLARITY = 1   # 1 = increasing angle -> left (as you specified)
-TILT_POLARITY = 1  # 1 = increasing angle -> up (default)
-
-# smoothing params
-DEFAULT_STEPS = 12
-STEP_DELAY = 0.02  # seconds between intermediate steps
-
-# internal state
-_state = {
-    "pan_angle": 90.0,
-    "tilt_angle": 90.0,
-    "lock": threading.Lock()
+# defaults (will be overridden by config.yaml if present)
+DEFAULTS = {
+    "pan_channel": 1,
+    "tilt_channel": 0,
+    "pan_min_us": 580,
+    "pan_center_us": 1790,
+    "pan_max_us": 3000,
+    "tilt_min_us": 1300,   # updated to 1300 as you requested
+    "tilt_center_us": 1725,
+    "tilt_max_us": 2250,
+    "step_us": 80,         # tuned for faster-yet-stable moves
+    "step_delay": 0.03     # seconds between steps (tuned for faster moves)
 }
 
-# init hardware
-pca9685.init()
+_CFG_PATHS = [
+    os.path.join(os.getcwd(), "config.yaml"),
+    os.path.join(os.path.dirname(__file__), "..", "..", "config.yaml")
+]
 
-def _angle_to_pulse(channel_name: str, angle: float) -> int:
-    if channel_name == "pan":
-        # normalize angle into 0..180 then apply polarity
-        ang = max(0.0, min(180.0, float(angle)))
-        if PAN_POLARITY < 0:
-            ang = 180.0 - ang
-        return int(PAN_MIN_US + (PAN_MAX_US - PAN_MIN_US) * (ang / 180.0))
-    else:
-        ang = max(0.0, min(180.0, float(angle)))
-        if TILT_POLARITY < 0:
-            ang = 180.0 - ang
-        return int(TILT_MIN_US + (TILT_MAX_US - TILT_MIN_US) * (ang / 180.0))
+def _load_config():
+    cfg = DEFAULTS.copy()
+    for p in _CFG_PATHS:
+        if os.path.exists(p):
+            try:
+                with open(p, "r") as f:
+                    data = yaml.safe_load(f) or {}
+                # Merge safely
+                for k in cfg:
+                    if k in data:
+                        cfg[k] = data[k]
+                break
+            except Exception:
+                pass
+    return cfg
 
-def set_pan(angle: float, smooth: bool = True, steps: int = DEFAULT_STEPS):
-    with _state["lock"]:
-        target = max(0.0, min(180.0, float(angle)))
-        start = _state["pan_angle"]
-        _state["pan_angle"] = target
-    if not smooth or steps <= 1:
-        pulse = _angle_to_pulse("pan", target)
-        pca9685.set_servo_pulse_us(PAN_CHANNEL, pulse)
-        return
-    # smooth interpolation
-    for i in range(1, steps+1):
-        t = start + (target - start) * (i / steps)
-        pca9685.set_servo_pulse_us(PAN_CHANNEL, _angle_to_pulse("pan", t))
-        time.sleep(STEP_DELAY)
+class ServoManager:
+    def __init__(self):
+        self.cfg = _load_config()
+        self.pca = create_pca()
+        self.lock = threading.Lock()
+        self._pan_us = self.cfg["pan_center_us"]
+        self._tilt_us = self.cfg["tilt_center_us"]
+        self._move_thread = None
+        self._stop_event = threading.Event()
 
-def set_tilt(angle: float, smooth: bool = True, steps: int = DEFAULT_STEPS):
-    with _state["lock"]:
-        target = max(0.0, min(180.0, float(angle)))
-        start = _state["tilt_angle"]
-        _state["tilt_angle"] = target
-    if not smooth or steps <= 1:
-        pulse = _angle_to_pulse("tilt", target)
-        pca9685.set_servo_pulse_us(TILT_CHANNEL, pulse)
-        return
-    for i in range(1, steps+1):
-        t = start + (target - start) * (i / steps)
-        pca9685.set_servo_pulse_us(TILT_CHANNEL, _angle_to_pulse("tilt", t))
-        time.sleep(STEP_DELAY)
+        # apply initial center (best-effort)
+        try:
+            self._apply_us(self.cfg["pan_channel"], self._pan_us)
+            self._apply_us(self.cfg["tilt_channel"], self._tilt_us)
+        except Exception:
+            # ignore hardware init errors here
+            pass
 
-def get_positions():
-    return {"pan": _state["pan_angle"], "tilt": _state["tilt_angle"]}
+    def _clamp(self, ch, us):
+        if ch == self.cfg["pan_channel"]:
+            return max(self.cfg["pan_min_us"], min(self.cfg["pan_max_us"], int(us)))
+        else:
+            return max(self.cfg["tilt_min_us"], min(self.cfg["tilt_max_us"], int(us)))
+
+    def _apply_us(self, ch, us):
+        """Low-level apply: always called under lock."""
+        us = int(us)
+        # wrapper API - use whatever your pca exposes: set_servo_us is expected
+        if hasattr(self.pca, "set_servo_us"):
+            self.pca.set_servo_us(ch, us)
+        elif hasattr(self.pca, "set_servo_angle"):
+            # fallback: estimate angle (0-180)
+            ch_min = self.cfg["pan_min_us"] if ch == self.cfg["pan_channel"] else self.cfg["tilt_min_us"]
+            ch_max = self.cfg["pan_max_us"] if ch == self.cfg["pan_channel"] else self.cfg["tilt_max_us"]
+            ratio = (us - ch_min) / float(ch_max - ch_min)
+            angle = max(0, min(180, int(ratio * 180)))
+            self.pca.set_servo_angle(ch, angle)
+        else:
+            raise RuntimeError("PCA interface doesn't expose set_servo_us or set_servo_angle")
+
+    def _run_move(self, target_pan, target_tilt, step_us, delay_s):
+        self._stop_event.clear()
+        pan = self._pan_us
+        tilt = self._tilt_us
+
+        # step until both reach target or stopped
+        while not self._stop_event.is_set():
+            done = True
+            # pan step
+            if abs(pan - target_pan) > 0:
+                done = False
+                diff = target_pan - pan
+                step = step_us if abs(diff) > step_us else abs(diff)
+                pan += step if diff > 0 else -step
+
+            # tilt step
+            if abs(tilt - target_tilt) > 0:
+                done = False
+                diff = target_tilt - tilt
+                step = step_us if abs(diff) > step_us else abs(diff)
+                tilt += step if diff > 0 else -step
+
+            # clamp
+            pan = self._clamp(self.cfg["pan_channel"], pan)
+            tilt = self._clamp(self.cfg["tilt_channel"], tilt)
+
+            # write
+            try:
+                with self.lock:
+                    self._apply_us(self.cfg["pan_channel"], int(pan))
+                    self._apply_us(self.cfg["tilt_channel"], int(tilt))
+                self._pan_us = int(pan)
+                self._tilt_us = int(tilt)
+            except OSError as e:
+                # I/O may fail under power sag: back off and retry
+                time.sleep(0.25)
+            except Exception:
+                pass
+
+            if done:
+                break
+            time.sleep(delay_s)
+    
+    def move_to_us(self, pan_us=None, tilt_us=None, wait=False, step_us=None, delay_s=None):
+        """Start moving servos toward pan_us/tilt_us. Non-blocking unless wait=True."""
+        target_pan = self._pan_us if pan_us is None else self._clamp(self.cfg["pan_channel"], pan_us)
+        target_tilt = self._tilt_us if tilt_us is None else self._clamp(self.cfg["tilt_channel"], tilt_us)
+        step_us = step_us or self.cfg["step_us"]
+        delay_s = delay_s or self.cfg["step_delay"]
+
+        # stop current move
+        self.stop_move()
+
+        # start thread
+        self._move_thread = threading.Thread(
+            target=self._run_move, args=(target_pan, target_tilt, step_us, delay_s), daemon=True
+        )
+        self._move_thread.start()
+        if wait:
+            self._move_thread.join()
+
+    def move_relative(self, pan_delta_us=0, tilt_delta_us=0, wait=False):
+        return self.move_to_us(self._pan_us + pan_delta_us, self._tilt_us + tilt_delta_us, wait=wait)
+
+    def stop_move(self):
+        self._stop_event.set()
+        if self._move_thread and self._move_thread.is_alive():
+            self._move_thread.join(timeout=1.0)
+        self._move_thread = None
+        self._stop_event.clear()
+
+    def set_direct_us(self, ch, us):
+        """Single-shot direct write (clamped)."""
+        us = self._clamp(ch, us)
+        with self.lock:
+            self._apply_us(ch, us)
+        if ch == self.cfg["pan_channel"]:
+            self._pan_us = us
+        else:
+            self._tilt_us = us
+
+    def get_positions_us(self):
+        return {"pan_us": int(self._pan_us), "tilt_us": int(self._tilt_us)}
+
+# singleton helper
+_manager = None
+
+def init_servo_manager():
+    global _manager
+    if _manager is None:
+        _manager = ServoManager()
+    return _manager
+
+def get_servo_manager():
+    return init_servo_manager()
