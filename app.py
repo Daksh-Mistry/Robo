@@ -322,33 +322,119 @@ def pipeline_loop():
 
 # --- Simple REST endpoints (auto-inserted) ---
 from flask import request, jsonify
+import logging as std_logging
+import traceback as traceback_mod
+
+# Fallback PCA cache (used when servo_mgr unavailable)
+_pca_fallback = None
+
+def _ensure_pca():
+    """
+    Returns a PCA wrapper object (cached) or raises exception.
+    Used as fallback when servo_mgr is not available.
+    """
+    global _pca_fallback
+    if _pca_fallback is not None:
+        return _pca_fallback
+    try:
+        from components.hardware.pca9685 import create_pca
+        _pca_fallback = create_pca()
+        if _pca_fallback is None:
+            raise RuntimeError("create_pca() returned None")
+        return _pca_fallback
+    except Exception as e:
+        raise RuntimeError(f"Failed to initialize PCA fallback: {e}")
 
 @app.route("/api/servo", methods=["POST"])
 def api_servo():
     """
     POST JSON: {"ch": <int>, "us": <int>}
-    Controls servos via existing servo manager if available.
+    Controls servos via servo_mgr or PCA fallback.
+    Returns: {"ok": true/false, "ch": ch, "us": us, "method": "<method>", "error": "...", "trace": "..."}
     """
     data = request.get_json(silent=True) or {}
     try:
         ch = int(data.get("ch", -1))
         us = int(data.get("us", 1500))
-    except Exception:
-        return jsonify({"ok": False, "error": "bad payload"}), 400
+    except Exception as e:
+        return jsonify({"ok": False, "error": "bad payload: ch and us must be integers"}), 400
 
     try:
-        # try to use servo_mgr if present (this is created earlier in app.py)
+        # Validate channel
+        if ch < 0 or ch > 15:
+            return jsonify({"ok": False, "error": f"invalid channel {ch} (0-15)"}), 400
+
+        # Load config for clamping
+        cfg = _load_config_simple()
+        pan_min = cfg.get("pan_min_us", 500)
+        pan_max = cfg.get("pan_max_us", 2500)
+        tilt_min = cfg.get("tilt_min_us", 500)
+        tilt_max = cfg.get("tilt_max_us", 2500)
+        
+        # Clamp us based on channel
+        if ch == 1:  # pan
+            us = max(pan_min, min(pan_max, us))
+        elif ch == 0:  # tilt
+            us = max(tilt_min, min(tilt_max, us))
+
+        method_used = None
+
+        # Try servo_mgr first
         if 'servo_mgr' in globals() and servo_mgr is not None:
-            servo_mgr.move_to_us(pan_us=us if ch==1 else None, tilt_us=us if ch==0 else None)
-            return jsonify({"ok": True, "ch": ch, "us": us})
-        else:
-            # fallback: attempt to create PCA directly (works if hardware is available)
-            from components.hardware.pca9685 import create_pca
-            pca = create_pca()
-            pca.set_servo_us(ch, us)
-            return jsonify({"ok": True, "ch": ch, "us": us})
+            try:
+                if ch == 0:
+                    servo_mgr.set_direct_us(0, us)  # tilt
+                elif ch == 1:
+                    servo_mgr.set_direct_us(1, us)  # pan
+                else:
+                    # For other channels, try fallback
+                    raise RuntimeError(f"servo_mgr does not support channel {ch}")
+                method_used = "servo_mgr"
+                send_log(f"[SERVO] ch={ch} us={us} via servo_mgr (success)")
+                return jsonify({"ok": True, "ch": ch, "us": us, "method": method_used}), 200
+            except Exception as e:
+                std_logging.warning(f"servo_mgr attempt failed: {e}, trying PCA fallback")
+                send_log(f"[SERVO] servo_mgr failed, trying fallback: {e}")
+
+        # Try PCA fallback
+        try:
+            pca = _ensure_pca()
+            # Try set_servo_us first (preferred)
+            if hasattr(pca, 'set_servo_us'):
+                pca.set_servo_us(ch, us)
+                method_used = "pca.set_servo_us"
+            # Fallback to set_servo_angle
+            elif hasattr(pca, 'set_servo_angle'):
+                # Convert us to angle (0-180) using config ranges
+                if ch == 1:
+                    ratio = (us - pan_min) / float(pan_max - pan_min)
+                else:
+                    ratio = (us - tilt_min) / float(tilt_max - tilt_min)
+                angle = max(0, min(180, int(ratio * 180)))
+                pca.set_servo_angle(ch, angle)
+                method_used = "pca.set_servo_angle"
+            else:
+                raise RuntimeError("PCA wrapper has no set_servo_us or set_servo_angle")
+
+            send_log(f"[SERVO] ch={ch} us={us} via {method_used} (success)")
+            return jsonify({"ok": True, "ch": ch, "us": us, "method": method_used}), 200
+
+        except Exception as e:
+            send_log(f"[SERVO] PCA fallback failed: {e}")
+            raise
+
     except Exception as e:
-        return jsonify({"ok": False, "error": str(e)}), 500
+        err_msg = str(e)
+        trace = traceback_mod.format_exc()
+        std_logging.exception(f"[SERVO API] Error ch={ch} us={us}: {err_msg}")
+        send_log(f"[SERVO ERROR] {err_msg}")
+        return jsonify({
+            "ok": False,
+            "ch": ch,
+            "us": us,
+            "error": err_msg,
+            "trace": trace
+        }), 500
 
 @app.route("/api/mode", methods=["POST"])
 def api_mode():
