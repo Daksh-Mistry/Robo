@@ -1,0 +1,9 @@
+adafruit-circuitpython-busdevice==5.2.14
+adafruit-circuitpython-connectionmanager==3.1.6
+adafruit-circuitpython-pca9685==3.4.20
+adafruit-circuitpython-register==1.11.1
+adafruit-circuitpython-requests==4.1.15
+adafruit-circuitpython-typing==1.12.3
+eventlet==0.40.3
+numpy==1.24.2
+picamera2==0.3.31
