@@ -72,12 +72,18 @@ HTML_UI = """
         body { font-family: Arial; background:#111; color:white; }
         #log { width: 90%; height: 220px; overflow-y: scroll; background:#222; padding:10px; }
         #video { width: 480px; border:2px solid #333; }
-        .btn { padding:10px; margin:5px; background:#444; color:white; border:none; }
-        .btn:hover { background:#666; cursor:pointer; }
+        .btn { padding:10px; margin:5px; background:#444; color:white; border:none; cursor:pointer; }
+        .btn:hover { background:#666; }
+        .btn:disabled { background:#333; cursor:not-allowed; opacity:0.5; }
+        #servo-controls { margin-top:20px; padding:10px; background:#1a1a1a; border-radius:4px; }
+        #servo-status { margin:10px 0; color:#0f0; font-family:monospace; }
+        #toast { position:fixed; top:10px; right:10px; background:#333; padding:10px 15px; border-radius:4px; min-width:200px; display:none; color:#fff; }
     </style>
     <script src="https://cdn.socket.io/4.3.2/socket.io.min.js"></script>
 </head>
 <body>
+
+<div id="toast"></div>
 
 <h2>Robot Control Panel (DEV MODE)</h2>
 
@@ -86,11 +92,105 @@ HTML_UI = """
 <h3>AI Reply:</h3>
 <div id="reply" style="background:#222; padding:10px; width:90%"></div>
 
+<div id="servo-controls">
+  <h3>Servo Control</h3>
+  <div style="margin-bottom:10px;">
+    <label>Step (us): <input id="step_us" type="number" value="120" style="width:80px; padding:5px;"></label>
+  </div>
+  <div id="servo-status">Pan: 1790us | Tilt: 1725us</div>
+  <div style="text-align:center; margin:10px 0;">
+    <button class="btn" id="upBtn" style="display:block; margin:5px auto;">▲ Up</button>
+    <div style="text-align:center;">
+      <button class="btn" id="leftBtn">◀ Left</button>
+      <button class="btn" id="stopBtn" style="background:#600; margin:0 5px;">● Stop</button>
+      <button class="btn" id="rightBtn">Right ▶</button>
+    </div>
+    <button class="btn" id="downBtn" style="display:block; margin:5px auto;">▼ Down</button>
+  </div>
+</div>
+
 <h3>Log:</h3>
 <div id="log"></div>
 
 <script>
 var socket = io();
+
+// ========== SERVO CONTROL INJECTION ==========
+window._pan_us = 1790;
+window._tilt_us = 1725;
+window._servo_busy = false;
+
+function showToast(msg) {
+  const toast = document.getElementById('toast');
+  toast.innerText = msg;
+  toast.style.display = 'block';
+  setTimeout(() => { toast.style.display = 'none'; }, 2000);
+}
+
+function updateServoStatus() {
+  const status = document.getElementById('servo-status');
+  if (status) {
+    status.innerText = 'Pan: ' + window._pan_us + 'us | Tilt: ' + window._tilt_us + 'us';
+  }
+}
+
+async function sendServo(ch, us) {
+  if (window._servo_busy) return;
+  window._servo_busy = true;
+  
+  try {
+    const resp = await fetch('/api/servo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ch: ch, us: us })
+    });
+    const data = await resp.json();
+    if (data.ok) {
+      if (ch === 0) {
+        window._tilt_us = us;
+        showToast('Tilt -> ' + us + 'us');
+      } else if (ch === 1) {
+        window._pan_us = us;
+        showToast('Pan -> ' + us + 'us');
+      }
+      updateServoStatus();
+    } else {
+      showToast('Error: ' + (data.error || 'unknown'));
+    }
+  } catch (e) {
+    showToast('Network error: ' + e.message);
+  }
+  
+  setTimeout(() => { window._servo_busy = false; }, 300);
+}
+
+function moveDelta(panDelta, tiltDelta) {
+  const step = parseInt(document.getElementById('step_us').value) || 120;
+  if (panDelta) {
+    const newPan = window._pan_us + (panDelta * step);
+    sendServo(1, newPan);
+  }
+  if (tiltDelta) {
+    const newTilt = window._tilt_us + (tiltDelta * step);
+    sendServo(0, newTilt);
+  }
+}
+
+document.getElementById('upBtn').onclick = () => moveDelta(0, -1);
+document.getElementById('downBtn').onclick = () => moveDelta(0, 1);
+document.getElementById('leftBtn').onclick = () => moveDelta(-1, 0);
+document.getElementById('rightBtn').onclick = () => moveDelta(1, 0);
+document.getElementById('stopBtn').onclick = () => {
+  socket.emit('servo_command', {cmd: 'stop'});
+  showToast('Stop sent');
+};
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'ArrowLeft') moveDelta(-1, 0);
+  if (ev.key === 'ArrowRight') moveDelta(1, 0);
+  if (ev.key === 'ArrowUp') moveDelta(0, -1);
+  if (ev.key === 'ArrowDown') moveDelta(0, 1);
+});
 
 socket.on("ai_reply", function(data){
     document.getElementById("reply").innerText = data.text;
