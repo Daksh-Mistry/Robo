@@ -110,7 +110,12 @@ socket.on("log", function(data){
 
 @app.route("/")
 def index():
-    return render_template_string(HTML_UI)
+    try:
+        path = os.path.join(os.getcwd(), "index.html")
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+    except Exception:
+        return render_template_string(HTML_UI)
 
 
 @app.route("/test_frame")
@@ -314,6 +319,63 @@ def pipeline_loop():
 # ----------------------------------------------------------
 #  MAIN ENTRY POINT
 # ----------------------------------------------------------
+
+# --- Simple REST endpoints (auto-inserted) ---
+from flask import request, jsonify
+
+@app.route("/api/servo", methods=["POST"])
+def api_servo():
+    """
+    POST JSON: {"ch": <int>, "us": <int>}
+    Controls servos via existing servo manager if available.
+    """
+    data = request.get_json(silent=True) or {}
+    try:
+        ch = int(data.get("ch", -1))
+        us = int(data.get("us", 1500))
+    except Exception:
+        return jsonify({"ok": False, "error": "bad payload"}), 400
+
+    try:
+        # try to use servo_mgr if present (this is created earlier in app.py)
+        if 'servo_mgr' in globals() and servo_mgr is not None:
+            servo_mgr.move_to_us(pan_us=us if ch==1 else None, tilt_us=us if ch==0 else None)
+            return jsonify({"ok": True, "ch": ch, "us": us})
+        else:
+            # fallback: attempt to create PCA directly (works if hardware is available)
+            from components.hardware.pca9685 import create_pca
+            pca = create_pca()
+            pca.set_servo_us(ch, us)
+            return jsonify({"ok": True, "ch": ch, "us": us})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+@app.route("/api/mode", methods=["POST"])
+def api_mode():
+    """
+    POST JSON: {"mode": "auto"} or {"mode":"manual"}
+    Switches CURRENT_MODE variable (if present).
+    """
+    data = request.get_json(silent=True) or {}
+    m = data.get("mode")
+    if m not in ("auto", "manual"):
+        return jsonify({"ok": False, "error": "invalid mode"}), 400
+    try:
+        # set global CURRENT_MODE if available
+        if 'CURRENT_MODE' in globals():
+            globals()['CURRENT_MODE'] = m
+        # notify UI / socket if function exists
+        if 'send_mode_update' in globals():
+            try:
+                send_mode_update(m)
+            except Exception:
+                pass
+        return jsonify({"ok": True, "mode": m})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+# --- end auto-inserted endpoints ---
+
+
 if __name__ == "__main__":
     start_capture(1280, 720)
 
