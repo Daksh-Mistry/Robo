@@ -21,8 +21,8 @@ DEFAULTS = {
     "tilt_min_us": 1100,   # extended tilt range per request
     "tilt_center_us": 1725,
     "tilt_max_us": 2500,
-    "step_us": 20,         # even smaller step for very smooth moves
-    "step_delay": 0.015    # even shorter delay for smoother interpolation
+    "step_us": 60,         # moderate step for smooth fluid motion
+    "step_delay": 0.04     # longer delay for natural smooth movement
 }
 
 _CFG_PATHS = [
