@@ -328,6 +328,17 @@ def handle_servo_command(data):
     socketio.emit("servo_pos", servo_mgr.get_positions_us())
 
 
+@socketio.on("request_servo_pos")
+def handle_request_servo_pos():
+    try:
+        socketio.emit("servo_pos", servo_mgr.get_positions_us())
+    except Exception as e:
+        try:
+            send_log(f"[SERVO] request_servo_pos error: {e}")
+        except Exception:
+            pass
+
+
 # ----------------------------------------------------------
 #  AI PIPELINE LOOP
 # ----------------------------------------------------------
