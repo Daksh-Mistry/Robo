@@ -680,7 +680,7 @@ def handle_drive_command(data):
 
 if __name__ == "__main__":
     print("Initializing camera...")
-    start_capture(1280, 720)
+    #start_capture(1280, 720)  # Lazy init on first frame request
 
     print("Starting main robot loop...")
     threading.Thread(target=pipeline_loop, daemon=True).start()
