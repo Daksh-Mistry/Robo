@@ -115,7 +115,18 @@
     socket.on('connect', ()=> addLog('socket connected'));
     socket.on('disconnect', ()=> addLog('socket disconnected'));
     socket.on('log', d=> addLog(d.msg || JSON.stringify(d)));
-    socket.on('servo_pos', p=>{ panUs.innerText = p.pan; tiltUs.innerText = p.tilt;});
+    // servo_pos: server sends {pan_us, tilt_us}
+    socket.on('servo_pos', p=>{
+      const pan = (p && (p.pan_us ?? p.pan)) ?? '—';
+      const tilt = (p && (p.tilt_us ?? p.tilt)) ?? '—';
+      if (panUs) panUs.innerText = pan;
+      if (tiltUs) tiltUs.innerText = tilt;
+      // update window-tracked values if numeric
+      const pn = Number(pan); const tn = Number(tilt);
+      if (!Number.isNaN(pn)) window._pan_us = pn;
+      if (!Number.isNaN(tn)) window._tilt_us = tn;
+      addLog('[SERVO] pan:' + pan + ' tilt:' + tilt);
+    });
     socket.on('mode', m=>{ modeEl.innerText = m; addLog('[MODE] ' + m); });
     socket.on('ai_reply', d=> addLog('[AI] ' + (d.text || JSON.stringify(d))));
 
@@ -125,12 +136,27 @@
       modeEl.innerText = mode;
       addLog('Set mode '+mode);
     }
+    // small busy flag to prevent spamming
+    window._servo_busy = false;
+    function _setButtonsDisabled(v){
+      ['upBtn','downBtn','leftBtn','rightBtn','stopBtn'].forEach(id=>{ const b=document.getElementById(id); if(b) b.disabled = v; });
+    }
+
     async function apiServo(ch, us){
+      if(window._servo_busy) return;
+      window._servo_busy = true; _setButtonsDisabled(true);
       try{
         const r = await fetch('/api/servo',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ch,us})});
         const data = await r.json();
         addLog('servo -> '+JSON.stringify(data));
+        if(data && data.ok){
+          // update UI immediately (server will also emit servo_pos)
+          if(ch === 1){ window._pan_us = us; if(panUs) panUs.innerText = us; }
+          if(ch === 0){ window._tilt_us = us; if(tiltUs) tiltUs.innerText = us; }
+        }
       }catch(e){addLog('servo error '+e)}
+      // release after short debounce
+      setTimeout(()=>{ window._servo_busy = false; _setButtonsDisabled(false); }, 300);
     }
 
     // Buttons
@@ -149,12 +175,12 @@
 
     // Servo controls
     async function moveDelta(panDelta, tiltDelta){
-      // current pan/tilt are shown in us; convert to int then add
-      const pan = parseInt(panUs.innerText)||1500; const tilt = parseInt(tiltUs.innerText)||1500;
+      // use window-tracked values first, fallback to shown text, then sensible defaults
+      const panNow = (typeof window._pan_us === 'number') ? window._pan_us : (parseInt(panUs.innerText)||1790);
+      const tiltNow = (typeof window._tilt_us === 'number') ? window._tilt_us : (parseInt(tiltUs.innerText)||1725);
       const step = parseInt(stepInput.value)||120;
-      const newPan = pan + (panDelta ? panDelta * step : 0);
-      const newTilt = tilt + (tiltDelta ? tiltDelta * step : 0);
-      // send absolute moves to /api/servo endpoint
+      const newPan = panNow + (panDelta ? panDelta * step : 0);
+      const newTilt = tiltNow + (tiltDelta ? tiltDelta * step : 0);
       if(panDelta) await apiServo(1, Math.round(newPan));
       if(tiltDelta) await apiServo(0, Math.round(newTilt));
     }
