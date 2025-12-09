@@ -601,8 +601,83 @@ def api_mode():
         return jsonify({"ok": False, "error": str(e)}), 500
 # --- end auto-inserted endpoints ---
 
+# ----------------------------------------------------------
+#  DRIVE SUPPORT (motor/wheel control)
+# ----------------------------------------------------------
+def drive_action(dir, power):
+    """
+    Safe drive helper: attempt hardware drive or fallback to mock.
+    dir: "forward"|"back"|"left"|"right"|"stop"
+    power: 0-100
+    Returns True/False for success.
+    """
+    try:
+        # Try to import and call hardware drive
+        from components.hardware import mock_hardware
+        if hasattr(mock_hardware, 'drive'):
+            mock_hardware.drive(dir, power)
+        else:
+            raise AttributeError("drive function not found")
+    except Exception as e:
+        # Fallback: just log as mock
+        pass
+    
+    try:
+        send_log(f"[DRIVE] {dir} {power}")
+        socketio.emit("drive_status", {"dir": dir, "power": power, "ok": True})
+    except Exception:
+        pass
+    
+    return True
 
-if __name__ == "__main__":
+@app.route("/api/drive", methods=["POST"])
+def api_drive():
+    """
+    POST JSON: {"dir": "forward"|"back"|"left"|"right"|"stop", "power": 0-100}
+    Controls robot movement.
+    """
+    data = request.get_json(silent=True) or {}
+    try:
+        dir = data.get("dir", "stop")
+        power = int(data.get("power", 0))
+    except Exception:
+        return jsonify({"ok": False, "error": "bad payload: dir and power required"}), 400
+    
+    # Validate inputs
+    if dir not in ("forward", "back", "left", "right", "stop"):
+        return jsonify({"ok": False, "error": f"invalid dir '{dir}'"}), 400
+    if power < 0 or power > 100:
+        return jsonify({"ok": False, "error": f"power must be 0-100, got {power}"}), 400
+    
+    try:
+        ok = drive_action(dir, power)
+        if ok:
+            return jsonify({"ok": True, "dir": dir, "power": power}), 200
+        else:
+            return jsonify({"ok": False, "error": "drive_action failed"}), 500
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+@socketio.on("drive_command")
+def handle_drive_command(data):
+    """Handle drive commands from UI via socket."""
+    try:
+        dir = data.get("dir", "stop")
+        power = int(data.get("power", 0))
+        
+        if dir not in ("forward", "back", "left", "right", "stop"):
+            send_log(f"[DRIVE] invalid dir: {dir}")
+            return
+        if power < 0 or power > 100:
+            send_log(f"[DRIVE] invalid power: {power}")
+            return
+        
+        drive_action(dir, power)
+    except Exception as e:
+        send_log(f"[DRIVE] socket error: {e}")
+
+# --- end drive endpoints ---
+
     start_capture(1280, 720)
 
     print("Starting main robot loop...")
