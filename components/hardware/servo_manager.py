@@ -17,12 +17,12 @@ DEFAULTS = {
     "tilt_channel": 0,
     "pan_min_us": 580,
     "pan_center_us": 1790,
-    "pan_max_us": 3000,
+    "pan_max_us": 3000,    # keep pan range unchanged
     "tilt_min_us": 1100,   # extended tilt range per request
     "tilt_center_us": 1725,
     "tilt_max_us": 2500,
-    "step_us": 40,         # smaller step for smoother moves
-    "step_delay": 0.02     # shorter delay for smoother interpolation
+    "step_us": 20,         # even smaller step for very smooth moves
+    "step_delay": 0.015    # even shorter delay for smoother interpolation
 }
 
 _CFG_PATHS = [
