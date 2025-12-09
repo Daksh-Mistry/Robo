@@ -39,28 +39,15 @@ _init_started = False
 
 def start_capture(width=1280, height=720):
     """
-    Start camera: force Picamera2 if available, fall back to V4L2.
+    Start camera: skip Picamera2 on rpicam systems, use V4L2 directly.
     Returns True on success (or mock fallback), False on fatal failure.
     """
     global _cam, _mode
     w = width or REQUEST_SIZE[0]
     h = height or REQUEST_SIZE[1]
 
-    try:
-        # Try Picamera2 first (preferred)
-        from picamera2 import Picamera2
-        import cv2
-        picam = Picamera2()
-        cfg = picam.create_preview_configuration(main={"size": (w, h)})
-        picam.configure(cfg)
-        picam.start()
-        _cam = picam
-        _mode = "picamera2"
-        logger.info("Camera: started Picamera2 %dx%d", w, h)
-        return True
-    except Exception as e:
-        logger.warning("Picamera2 init failed, trying V4L2: %s", e)
-
+    # Skip Picamera2 on rpicam systems (uses legacy PiCamera, not libcamera)
+    # V4L2 is the standard interface and works reliably
     try:
         import cv2
         cap = cv2.VideoCapture(DEVICE_PATH, cv2.CAP_V4L2)

@@ -678,12 +678,15 @@ def handle_drive_command(data):
 
 # --- end drive endpoints ---
 
+if __name__ == "__main__":
+    print("Initializing camera...")
     start_capture(1280, 720)
 
     print("Starting main robot loop...")
     threading.Thread(target=pipeline_loop, daemon=True).start()
 
     # Run with Flask-SocketIO
+    print("Starting Flask-SocketIO server on 0.0.0.0:5000...")
     socketio.run(app, host="0.0.0.0", port=5000, allow_unsafe_werkzeug=True)
 
 
