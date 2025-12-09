@@ -187,14 +187,15 @@
 
     document.getElementById('upBtn').onclick = ()=> moveDelta(0,-1);
     document.getElementById('downBtn').onclick = ()=> moveDelta(0,1);
-    document.getElementById('leftBtn').onclick = ()=> moveDelta(-1,0);
-    document.getElementById('rightBtn').onclick = ()=> moveDelta(1,0);
+    // invert pan directions so left moves left and right moves right
+    document.getElementById('leftBtn').onclick = ()=> moveDelta(1,0);
+    document.getElementById('rightBtn').onclick = ()=> moveDelta(-1,0);
     document.getElementById('stopBtn').onclick = ()=>{ socket.emit('servo_command',{cmd:'stop'}); addLog('stop'); };
 
     // Keyboard controls (arrows)
     window.addEventListener('keydown', (ev)=>{
-      if(ev.key==='ArrowLeft') moveDelta(-1,0);
-      if(ev.key==='ArrowRight') moveDelta(1,0);
+      if(ev.key==='ArrowLeft') moveDelta(1,0);
+      if(ev.key==='ArrowRight') moveDelta(-1,0);
       if(ev.key==='ArrowUp') moveDelta(0,-1);
       if(ev.key==='ArrowDown') moveDelta(0,1);
     });
