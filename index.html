@@ -87,6 +87,22 @@
         <input id="stepInput" type="number" value="120" style="width:100%;padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);margin-top:6px">
       </div>
 
+      <div style="margin-top:16px">
+        <h3 style="margin:6px 0">Drive Control (W/A/S/D or buttons)</h3>
+        <label style="font-size:13px;color:var(--muted)">Power (%)</label>
+        <input id="drivepower" type="number" value="50" min="0" max="100" style="width:100%;padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);margin-top:6px">
+        <div style="text-align:center; margin-top:10px;">
+          <button class="btn" id="driveForwardBtn" style="display:block; margin:5px auto; width:60px;">⬆ FWD</button>
+          <div style="text-align:center;">
+            <button class="btn" id="driveLeftBtn" style="width:60px;">⬅ L</button>
+            <button class="btn" id="driveStopBtn" style="background:#600; margin:0 5px; width:60px;">⏹ Stop</button>
+            <button class="btn" id="driveRightBtn" style="width:60px;">R ➡</button>
+          </div>
+          <button class="btn" id="driveBackBtn" style="display:block; margin:5px auto; width:60px;">⬇ BACK</button>
+        </div>
+        <div id="driveStatus" style="margin-top:8px; padding:8px; background:rgba(0,0,0,0.3); border-radius:4px; font-size:12px; color:#0f0; font-family:monospace;">Ready</div>
+      </div>
+
       <div style="margin-top:12px">
         <h3 style="margin:6px 0">Logs</h3>
         <div class="log" id="logBox"></div>
@@ -219,6 +235,87 @@
     setInterval(()=>{
       fetch('/test_frame',{cache:'no-store'}).then(r=>{ if(r.status==200) statusEl.innerText='streaming'; else statusEl.innerText='no-frame' }).catch(e=> statusEl.innerText='error');
     },1500);
+
+    // ========== DRIVE CONTROL ==========
+    const driveStatusEl = document.getElementById('driveStatus');
+    const drivePowerEl = document.getElementById('drivepower');
+    
+    socket.on('drive_status', data => {
+      if (driveStatusEl && data) {
+        const ok = data.ok ? '✓' : '✗';
+        driveStatusEl.innerText = `${ok} [${data.dir}] ${data.power}%`;
+        addLog(`[DRIVE] ${data.dir} ${data.power}% ${ok}`);
+      }
+    });
+
+    window._drive_interval = null;
+    function startDrive(dir) {
+      const power = parseInt(drivePowerEl?.value || '50', 10) || 50;
+      socket.emit('drive_command', { dir: dir, power: power });
+      // repeat every 150ms while held
+      if (window._drive_interval) clearInterval(window._drive_interval);
+      window._drive_interval = setInterval(() => {
+        socket.emit('drive_command', { dir: dir, power: power });
+      }, 150);
+    }
+    function stopDrive() {
+      if (window._drive_interval) {
+        clearInterval(window._drive_interval);
+        window._drive_interval = null;
+      }
+      socket.emit('drive_command', { dir: 'stop', power: 0 });
+    }
+
+    // Drive buttons: hold-to-repeat
+    const driveButtons = {
+      driveForwardBtn: 'forward',
+      driveBackBtn: 'back',
+      driveLeftBtn: 'left',
+      driveRightBtn: 'right'
+    };
+    Object.keys(driveButtons).forEach(btnId => {
+      const btn = document.getElementById(btnId);
+      if (btn) {
+        btn.addEventListener('mousedown', () => startDrive(driveButtons[btnId]));
+        btn.addEventListener('touchstart', () => startDrive(driveButtons[btnId]));
+      }
+    });
+    document.addEventListener('mouseup', stopDrive);
+    document.addEventListener('touchend', stopDrive);
+
+    const driveStopBtn = document.getElementById('driveStopBtn');
+    if (driveStopBtn) driveStopBtn.onclick = stopDrive;
+
+    // Keyboard drive controls: W=forward, A=left, S=back, D=right, Space=stop
+    const keyDriveMap = {
+      'w': 'forward',
+      'a': 'left',
+      's': 'back',
+      'd': 'right',
+      ' ': 'stop'
+    };
+    let keyDriveActive = null;
+    document.addEventListener('keydown', (e) => {
+      const key = e.key.toLowerCase();
+      if (!keyDriveMap[key]) return;
+      if (keyDriveActive === key) return; // ignore repeat
+      keyDriveActive = key;
+      const dir = keyDriveMap[key];
+      if (dir === 'stop') {
+        stopDrive();
+      } else {
+        startDrive(dir);
+      }
+      e.preventDefault();
+    });
+    document.addEventListener('keyup', (e) => {
+      const key = e.key.toLowerCase();
+      if (!keyDriveMap[key] || key === ' ') return;
+      if (keyDriveActive === key) {
+        stopDrive();
+        keyDriveActive = null;
+      }
+    });
 
   </script>
 </body>
