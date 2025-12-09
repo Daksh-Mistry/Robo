@@ -295,17 +295,35 @@ def handle_servo_command(data):
     """Handle manual servo commands from UI."""
     cmd = data.get("cmd")
     if cmd == "pan_left":
-        servo_mgr.move_relative(pan_delta_us=-(data.get("delta_us", 100)))
+        delta = data.get("delta_us", 100)
+        servo_mgr.move_relative(pan_delta_us=-delta)
+        try: send_log(f"[SERVO] pan_left delta={delta}")
+        except Exception: pass
     elif cmd == "pan_right":
-        servo_mgr.move_relative(pan_delta_us=data.get("delta_us", 100))
+        delta = data.get("delta_us", 100)
+        servo_mgr.move_relative(pan_delta_us=delta)
+        try: send_log(f"[SERVO] pan_right delta={delta}")
+        except Exception: pass
     elif cmd == "tilt_up":
-        servo_mgr.move_relative(tilt_delta_us=-(data.get("delta_us", 100)))
+        delta = data.get("delta_us", 100)
+        servo_mgr.move_relative(tilt_delta_us=-delta)
+        try: send_log(f"[SERVO] tilt_up delta={delta}")
+        except Exception: pass
     elif cmd == "tilt_down":
-        servo_mgr.move_relative(tilt_delta_us=data.get("delta_us", 100))
+        delta = data.get("delta_us", 100)
+        servo_mgr.move_relative(tilt_delta_us=delta)
+        try: send_log(f"[SERVO] tilt_down delta={delta}")
+        except Exception: pass
     elif cmd == "move_to":
-        servo_mgr.move_to_us(pan_us=data.get("pan_us"), tilt_us=data.get("tilt_us"))
+        p = data.get("pan_us")
+        t = data.get("tilt_us")
+        servo_mgr.move_to_us(pan_us=p, tilt_us=t)
+        try: send_log(f"[SERVO] move_to pan={p} tilt={t}")
+        except Exception: pass
     elif cmd == "stop":
         servo_mgr.stop_move()
+        try: send_log(f"[SERVO] stop")
+        except Exception: pass
     # emit back current position
     socketio.emit("servo_pos", servo_mgr.get_positions_us())
 
@@ -491,6 +509,12 @@ def api_servo():
                     raise RuntimeError(f"servo_mgr does not support channel {ch}")
                 method_used = "servo_mgr"
                 send_log(f"[SERVO] ch={ch} us={us} via servo_mgr (success)")
+                try:
+                    # notify UI of new positions
+                    if 'servo_mgr' in globals() and servo_mgr is not None:
+                        socketio.emit("servo_pos", servo_mgr.get_positions_us())
+                except Exception:
+                    pass
                 return jsonify({"ok": True, "ch": ch, "us": us, "method": method_used}), 200
             except Exception as e:
                 std_logging.warning(f"servo_mgr attempt failed: {e}, trying PCA fallback")
@@ -517,6 +541,11 @@ def api_servo():
                 raise RuntimeError("PCA wrapper has no set_servo_us or set_servo_angle")
 
             send_log(f"[SERVO] ch={ch} us={us} via {method_used} (success)")
+            try:
+                if 'servo_mgr' in globals() and servo_mgr is not None:
+                    socketio.emit("servo_pos", servo_mgr.get_positions_us())
+            except Exception:
+                pass
             return jsonify({"ok": True, "ch": ch, "us": us, "method": method_used}), 200
 
         except Exception as e:
